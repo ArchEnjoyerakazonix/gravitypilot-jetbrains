@@ -13,7 +13,6 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBPanel
 import com.intellij.ui.components.JBScrollPane
-import com.intellij.ui.components.JBTabbedPane
 import com.intellij.ui.components.JBTextArea
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -27,22 +26,29 @@ import dev.gravitypilot.protocol.AgyStreamEvent
 import dev.gravitypilot.service.AgyHubService
 import dev.gravitypilot.service.AgySessionListener
 import dev.gravitypilot.service.AgyStreamSessionService
+import dev.gravitypilot.service.ChatMessageRecord
 import dev.gravitypilot.service.CliHealth
+import dev.gravitypilot.service.ConversationStore
+import dev.gravitypilot.service.SavedConversation
 import dev.gravitypilot.settings.GravityPilotConfigurable
 import dev.gravitypilot.settings.GravityPilotSettings
+import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
+import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Graphics2D
-import java.awt.GridLayout
 import java.awt.Rectangle
 import java.awt.RenderingHints
 import java.awt.datatransfer.StringSelection
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.geom.RoundRectangle2D
 import java.io.File
 import javax.swing.BorderFactory
 import javax.swing.Box
@@ -50,6 +56,7 @@ import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.ScrollPaneConstants
 import javax.swing.Scrollable
 import javax.swing.SwingUtilities
@@ -63,13 +70,36 @@ class GravityPilotMainPanel(
     private val sessionService = AgyStreamSessionService.getInstance(project)
     private val checkpointService = CheckpointService.getInstance(project)
     private val hubService = AgyHubService.getInstance(project)
+    private val conversationStore = ConversationStore()
 
-    private val tabs = JBTabbedPane()
+    private var currentConversation: SavedConversation = SavedConversation()
 
-    // Header
-    private val statusLabel = JBLabel("Checking agy…")
-    private val stopButton = JButton("Stop").apply { isEnabled = false }
-    private val newChatButton = JButton("New Chat")
+    // Single sleek top header (no bulky Agent Chat / Web Hub tab strip)
+    private val chatsButton = JButton("☰ Chats ⌄").apply {
+        font = UIUtil.getLabelFont().deriveFont(11.5f)
+        margin = JBUI.insets(2, 6)
+        toolTipText = "Switch between saved conversations"
+    }
+    private val statusLabel = JBLabel("").apply {
+        font = UIUtil.getLabelFont().deriveFont(10.5f)
+        foreground = UIUtil.getContextHelpForeground()
+    }
+    private val newChatButton = JButton("+ New").apply {
+        font = UIUtil.getLabelFont().deriveFont(11f)
+        margin = JBUI.insets(2, 6)
+        toolTipText = "Start a new chat (keeps current chat in history)"
+    }
+    private val stopButton = JButton("Stop").apply {
+        font = UIUtil.getLabelFont().deriveFont(11f)
+        margin = JBUI.insets(2, 6)
+        isEnabled = false
+        isVisible = false
+    }
+    private val webButton = JButton("↗").apply {
+        font = UIUtil.getLabelFont().deriveFont(11f)
+        margin = JBUI.insets(2, 5)
+        toolTipText = "Open Antigravity Web UI (--hub) in external browser"
+    }
 
     // Onboarding banner (shown only when agy is missing or not signed in)
     private val onboardingBanner = JPanel(BorderLayout(4, 4)).apply {
@@ -93,7 +123,6 @@ class GravityPilotMainPanel(
         add(AntigravityComposer.ContextToggle.NOTEBOOK)
     }
 
-    // Active context pill strip (only shows enabled context pills)
     private val contextPillsRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
         isOpaque = false
         border = JBUI.Borders.empty(2, 8, 0, 8)
@@ -166,48 +195,53 @@ class GravityPilotMainPanel(
         }
     )
 
-    // Web Hub tab
-    private val hubStatusLabel = JBLabel("Hub stopped")
-    private val hubOpenBrowserBtn = JButton("Browser").apply { isEnabled = false }
-    private val hubContainer = JPanel(BorderLayout())
-    private var jcefHandle: JcefHubPanelFactory.Handle? = null
-
     init {
-        tabs.addTab("Agent Chat", buildChatTab())
-        tabs.addTab("Web Hub (--hub)", buildHubTab())
-        add(tabs, BorderLayout.CENTER)
-
+        add(buildMainView(), BorderLayout.CENTER)
         sessionService.addListener(this)
         refreshContextPills()
-        addWelcomeCard()
+
+        // Restore most recent conversation if one exists, otherwise show welcome card
+        val latest = conversationStore.list().firstOrNull()
+        if (latest != null && latest.messages.isNotEmpty()) {
+            loadConversation(latest)
+        } else {
+            addWelcomeCard()
+        }
         refreshCliHealthAsync()
     }
 
     private fun selectedModel(): String = composer.getSelectedModelId()
     private fun selectedPermission(): PermissionPreset = composer.getSelectedPermission()
 
-    private fun buildChatTab(): JComponent {
+    private fun buildMainView(): JComponent {
         val panel = JPanel(BorderLayout())
 
-        val topRow1 = JPanel(BorderLayout(4, 0)).apply {
-            border = JBUI.Borders.empty(4, 8, 4, 6)
-            statusLabel.font = statusLabel.font.deriveFont(Font.BOLD, 11.5f)
-            add(statusLabel, BorderLayout.CENTER)
-            val topActions = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
-                isOpaque = false
-                add(newChatButton)
-                add(stopButton)
-            }
-            add(topActions, BorderLayout.EAST)
+        val leftHeader = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+            isOpaque = false
+            add(chatsButton)
+            add(statusLabel)
+        }
+        val rightHeader = JPanel(FlowLayout(FlowLayout.RIGHT, 3, 0)).apply {
+            isOpaque = false
+            add(stopButton)
+            add(newChatButton)
+            add(webButton)
+        }
+        val topRow = JPanel(BorderLayout(4, 0)).apply {
+            border = JBUI.Borders.empty(4, 6, 4, 6)
+            add(leftHeader, BorderLayout.WEST)
+            add(rightHeader, BorderLayout.EAST)
         }
 
-        newChatButton.addActionListener { sessionService.resetConversation() }
+        chatsButton.addActionListener { showConversationsMenu() }
+        newChatButton.addActionListener { startNewConversation() }
         stopButton.addActionListener { sessionService.cancelCurrentTurn() }
+        webButton.addActionListener { openWebHubInBrowser() }
 
         val header = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border())
-            add(topRow1)
+            add(topRow)
             onboardingBanner.add(onboardingLabel, BorderLayout.NORTH)
             onboardingBanner.add(onboardingButtons, BorderLayout.CENTER)
             add(onboardingBanner)
@@ -244,6 +278,205 @@ class GravityPilotMainPanel(
         return panel
     }
 
+    private fun startNewConversation() {
+        // Save current chat before opening a fresh one so it stays in history
+        if (currentConversation.messages.isNotEmpty()) {
+            currentConversation.agyConversationId = sessionService.getConversationId() ?: currentConversation.agyConversationId
+            conversationStore.upsert(currentConversation)
+        }
+        stopWorkingIndicator()
+        currentConversation = SavedConversation()
+        sessionService.switchConversation(null)
+        composer.setSendEnabled(true)
+        stopButton.isEnabled = false
+        stopButton.isVisible = false
+        activeAssistantArea = null
+        activeToolPanel = null
+        activeToolLabels.clear()
+        refreshChangedFilesBar(emptyList())
+        addWelcomeCard()
+        updateChatsButtonLabel()
+    }
+
+    private fun loadConversation(conv: SavedConversation) {
+        stopWorkingIndicator()
+        currentConversation = conv
+        sessionService.switchConversation(conv.agyConversationId)
+        composer.setSendEnabled(true)
+        stopButton.isEnabled = false
+        stopButton.isVisible = false
+        activeAssistantArea = null
+        activeToolPanel = null
+        activeToolLabels.clear()
+        refreshChangedFilesBar(emptyList())
+
+        transcriptContainer.removeAll()
+        if (conv.messages.isEmpty()) {
+            addWelcomeCard()
+        } else {
+            for (msg in conv.messages) {
+                when (msg.role) {
+                    "user" -> addUserCard(msg.text)
+                    "assistant" -> {
+                        addAssistantCard(showWorking = false)
+                        activeAssistantArea?.text = msg.text
+                    }
+                    else -> {
+                        addAssistantCard(showWorking = false)
+                        activeAssistantArea?.text = "⚠ ${msg.text}"
+                    }
+                }
+            }
+        }
+        updateChatsButtonLabel()
+        scrollToBottom()
+    }
+
+    private fun updateChatsButtonLabel() {
+        val count = conversationStore.list().size
+        chatsButton.text = if (count > 0) "☰ Chats ($count) ⌄" else "☰ Chats ⌄"
+    }
+
+    private fun showConversationsMenu() {
+        val popupBg = JBColor(Color(0xFFFFFF), Color(0x1C1E22))
+        val borderCol = JBColor(Color(0xD0D7DE), Color(0x30333A))
+        val hoverBg = JBColor(Color(0xEAECEF), Color(0x2B2E35))
+        val mainText = JBColor(Color(0x1F2328), Color(0xE6EDF3))
+        val subtle = JBColor(Color(0x656D76), Color(0x8B949E))
+
+        val menu = object : JPopupMenu() {
+            override fun paintComponent(g: Graphics) {
+                val g2 = g.create() as Graphics2D
+                try {
+                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                    val rr = RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 14f, 14f)
+                    g2.color = popupBg
+                    g2.fill(rr)
+                    g2.color = borderCol
+                    g2.stroke = BasicStroke(1f)
+                    g2.draw(rr)
+                } finally {
+                    g2.dispose()
+                }
+            }
+        }.apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(6, 2, 6, 2)
+        }
+
+        val header = JBLabel("Conversations").apply {
+            font = UIUtil.getLabelFont().deriveFont(11f)
+            foreground = subtle
+            border = JBUI.Borders.empty(4, 12, 4, 12)
+        }
+        menu.add(header)
+
+        val saved = conversationStore.list()
+        if (saved.isEmpty()) {
+            menu.add(JBLabel("No saved conversations yet").apply {
+                font = UIUtil.getLabelFont().deriveFont(11.5f)
+                foreground = subtle
+                border = JBUI.Borders.empty(6, 12, 6, 12)
+            })
+        } else {
+            for (conv in saved.take(20)) {
+                val isActive = conv.localId == currentConversation.localId
+                val row = object : JPanel(BorderLayout(8, 0)) {
+                    private var hovered = false
+                    init {
+                        isOpaque = false
+                        border = JBUI.Borders.empty(5, 10, 5, 8)
+                        preferredSize = Dimension(250, 28)
+                        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+
+                        val prefix = if (isActive) "✓ " else ""
+                        add(JBLabel("$prefix${conv.title}").apply {
+                            font = UIUtil.getLabelFont().deriveFont(if (isActive) Font.BOLD else Font.PLAIN, 12f)
+                            foreground = mainText
+                        }, BorderLayout.CENTER)
+
+                        val right = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+                            isOpaque = false
+                            add(JBLabel(ConversationStore.formatRelativeTime(conv.updatedAtMs)).apply {
+                                font = UIUtil.getLabelFont().deriveFont(10.5f)
+                                foreground = subtle
+                            })
+                            val del = JBLabel("×").apply {
+                                font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
+                                foreground = subtle
+                                toolTipText = "Delete conversation"
+                                addMouseListener(object : MouseAdapter() {
+                                    override fun mouseClicked(e: MouseEvent) {
+                                        e.consume()
+                                        conversationStore.delete(conv.localId)
+                                        menu.isVisible = false
+                                        if (conv.localId == currentConversation.localId) {
+                                            startNewConversation()
+                                        } else {
+                                            updateChatsButtonLabel()
+                                        }
+                                    }
+                                })
+                            }
+                            add(del)
+                        }
+                        add(right, BorderLayout.EAST)
+
+                        addMouseListener(object : MouseAdapter() {
+                            override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+                            override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
+                            override fun mouseClicked(e: MouseEvent) {
+                                menu.isVisible = false
+                                loadConversation(conv)
+                            }
+                        })
+                    }
+
+                    override fun paintComponent(g: Graphics) {
+                        if (hovered || isActive) {
+                            val g2 = g.create() as Graphics2D
+                            try {
+                                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                                g2.color = hoverBg
+                                g2.fill(RoundRectangle2D.Float(4f, 1f, width - 8f, height - 2f, 8f, 8f))
+                            } finally {
+                                g2.dispose()
+                            }
+                        }
+                        super.paintComponent(g)
+                    }
+                }
+                menu.add(row)
+            }
+        }
+
+        menu.show(chatsButton, 0, chatsButton.height + 4)
+    }
+
+    private fun openWebHubInBrowser() {
+        val existing = hubService.currentUrl
+        if (existing != null && hubService.isRunning()) {
+            BrowserUtil.browse(existing)
+            return
+        }
+        statusLabel.text = "Starting hub…"
+        hubService.startOrRestart(
+            onStatus = { },
+            onReady = { url ->
+                invokeEdt {
+                    statusLabel.text = "Hub :${hubService.currentPort}"
+                    BrowserUtil.browse(url)
+                }
+            },
+            onError = { err ->
+                invokeEdt {
+                    statusLabel.text = "Hub error"
+                    statusLabel.toolTipText = err
+                }
+            }
+        )
+    }
+
     private fun refreshContextPills() {
         contextPillsRow.removeAll()
         for (ctx in enabledContexts) {
@@ -253,9 +486,9 @@ class GravityPilotMainPanel(
                 isOpaque = true
                 background = JBColor(Color(0xE8F0FE), Color(0x213047))
                 border = BorderFactory.createLineBorder(JBColor(Color(0xC2D7FA), Color(0x314A70)), 1, true)
-                cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
-                addMouseListener(object : java.awt.event.MouseAdapter() {
-                    override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                addMouseListener(object : MouseAdapter() {
+                    override fun mouseClicked(e: MouseEvent) {
                         enabledContexts.remove(ctx)
                         refreshContextPills()
                     }
@@ -268,106 +501,7 @@ class GravityPilotMainPanel(
         contextPillsRow.repaint()
     }
 
-    private fun buildHubTab(): JComponent {
-        val panel = JPanel(BorderLayout())
-        val toolbar = JPanel(BorderLayout(0, 3)).apply {
-            border = BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border()),
-                JBUI.Borders.empty(4, 6)
-            )
-            val startBtn = JButton("Start Hub").apply {
-                addActionListener { startWebHub() }
-            }
-            val stopBtn = JButton("Stop").apply {
-                addActionListener {
-                    hubService.stop()
-                    hubStatusLabel.text = "Hub stopped"
-                    hubOpenBrowserBtn.isEnabled = false
-                }
-            }
-            hubOpenBrowserBtn.addActionListener {
-                hubService.currentUrl?.let { BrowserUtil.browse(it) }
-            }
-            val btnRow = JPanel(GridLayout(1, 3, 4, 0)).apply {
-                add(startBtn)
-                add(stopBtn)
-                add(hubOpenBrowserBtn)
-            }
-            hubStatusLabel.font = hubStatusLabel.font.deriveFont(11f)
-            add(btnRow, BorderLayout.NORTH)
-            add(hubStatusLabel, BorderLayout.SOUTH)
-        }
-
-        val hint = JBTextArea("Click 'Start Hub' to launch Antigravity Web UI (--hub) inside this tab.").apply {
-            isEditable = false
-            isOpaque = false
-            lineWrap = true
-            wrapStyleWord = true
-            border = JBUI.Borders.empty(16)
-            foreground = UIUtil.getContextHelpForeground()
-        }
-        hubContainer.add(hint, BorderLayout.CENTER)
-
-        panel.add(toolbar, BorderLayout.NORTH)
-        panel.add(hubContainer, BorderLayout.CENTER)
-        return panel
-    }
-
-    private fun startWebHub() {
-        hubStatusLabel.text = "Starting…"
-        hubOpenBrowserBtn.isEnabled = false
-        hubService.startOrRestart(
-            onStatus = { msg -> invokeEdt { hubStatusLabel.text = msg } },
-            onReady = { url ->
-                invokeEdt {
-                    hubStatusLabel.text = "Running on port ${hubService.currentPort}"
-                    hubOpenBrowserBtn.isEnabled = true
-                    if (jcefHandle == null) {
-                        jcefHandle = runCatching { JcefHubPanelFactory.tryCreate(parentDisposable) }.getOrNull()
-                    }
-                    hubContainer.removeAll()
-                    val handle = jcefHandle
-                    if (handle != null) {
-                        hubContainer.add(handle.component, BorderLayout.CENTER)
-                        handle.loadUrl(url)
-                    } else {
-                        val fallback = JPanel(BorderLayout(8, 8)).apply {
-                            border = JBUI.Borders.empty(20)
-                            add(
-                                JBLabel("<html>JCEF embedded browser is unavailable in this IDE runtime.<br/>Hub is live at:<br/><code>$url</code></html>"),
-                                BorderLayout.NORTH
-                            )
-                            val openBtn = JButton("Open Hub in External Browser").apply {
-                                addActionListener { BrowserUtil.browse(url) }
-                            }
-                            add(openBtn, BorderLayout.SOUTH)
-                        }
-                        hubContainer.add(fallback, BorderLayout.CENTER)
-                    }
-                    hubContainer.revalidate()
-                    hubContainer.repaint()
-                }
-            },
-            onError = { err ->
-                invokeEdt {
-                    hubStatusLabel.text = "Error"
-                    hubContainer.removeAll()
-                    val area = JBTextArea(err).apply {
-                        isEditable = false
-                        lineWrap = true
-                        wrapStyleWord = true
-                        border = JBUI.Borders.empty(12)
-                    }
-                    hubContainer.add(JBScrollPane(area), BorderLayout.CENTER)
-                    hubContainer.revalidate()
-                    hubContainer.repaint()
-                }
-            }
-        )
-    }
-
     fun dispatchExternalPrompt(displayPrompt: String, fullPrompt: String) {
-        tabs.selectedIndex = 0
         val perm = selectedPermission()
         sessionService.sendPrompt(
             displayPrompt = displayPrompt,
@@ -388,9 +522,7 @@ class GravityPilotMainPanel(
         val items = selected
             .map { AttachmentItem(File(it.path)) }
             .filter { if (folders) it.file.isDirectory else it.file.isFile }
-        if (items.isNotEmpty()) {
-            composer.addAttachments(items)
-        }
+        if (items.isNotEmpty()) composer.addAttachments(items)
     }
 
     private fun sendMessage(
@@ -438,28 +570,23 @@ class GravityPilotMainPanel(
             val health = sessionService.checkCliHealth()
             invokeEdt {
                 statusLabel.text = when {
-                    health.installed && health.authenticated -> "agy ${health.version ?: ""}".trim()
-                    health.installed -> "⚠ ${health.message}"
-                    else -> "✗ ${health.message}"
+                    health.installed && health.authenticated -> "v${health.version ?: ""}".trim()
+                    health.installed -> "⚠ Auth"
+                    else -> "✗ No agy"
                 }
                 statusLabel.foreground = when {
                     health.installed && health.authenticated -> UIUtil.getContextHelpForeground()
                     health.installed -> JBColor(Color(0xB26A00), Color(0xFFD43B))
                     else -> JBColor(Color(0xC62828), Color(0xFF6B6B))
                 }
-                statusLabel.font = statusLabel.font.deriveFont(Font.PLAIN, 11f)
                 statusLabel.toolTipText = health.message
                 updateOnboardingBanner(health)
             }
             if (health.installed && health.authenticated) {
                 val models = sessionService.listModels()
-                if (models.isNotEmpty()) {
-                    invokeEdt { composer.setModels(models) }
-                }
+                if (models.isNotEmpty()) invokeEdt { composer.setModels(models) }
                 val quotas = sessionService.getUsage()
-                quotas.firstOrNull()?.let { q ->
-                    invokeEdt { composer.setQuotaPercent(q.percentRemaining) }
-                }
+                quotas.firstOrNull()?.let { q -> invokeEdt { composer.setQuotaPercent(q.percentRemaining) } }
             }
         }
     }
@@ -476,7 +603,7 @@ class GravityPilotMainPanel(
                         val launched = runCatching {
                             IdeTerminalLauncher.tryRunCommand(project, "Install agy CLI", installCmd)
                         }.getOrDefault(false)
-                        if (!launched) statusLabel.text = "Install command copied to clipboard."
+                        if (!launched) statusLabel.text = "Copied"
                     }
                 })
                 onboardingButtons.add(JButton("Configure Path…").apply {
@@ -499,7 +626,7 @@ class GravityPilotMainPanel(
                         val launched = runCatching {
                             IdeTerminalLauncher.tryRunCommand(project, "agy login", loginCmd)
                         }.getOrDefault(false)
-                        if (!launched) statusLabel.text = "Copied '$loginCmd' — run it in your terminal."
+                        if (!launched) statusLabel.text = "Copied"
                     }
                 })
                 onboardingButtons.add(JButton("Re-check").apply {
@@ -526,7 +653,8 @@ class GravityPilotMainPanel(
             }
             val body = JBTextArea(
                 "Direct native bridge to agy CLI (no JetBrains AI required).\n\n" +
-                    "• + menu → Files, Folder, Clipboard, @ Mentions, Actions\n" +
+                    "• ☰ Chats → switch between saved conversations\n" +
+                    "• + menu → Files, Folder, Clipboard, Mentions, Actions\n" +
                     "• Alt+Enter on an error → Fix / Explain\n" +
                     "• Auto Local History checkpoints with Diff & Undo"
             ).apply {
@@ -597,9 +725,7 @@ class GravityPilotMainPanel(
         activeAssistantArea = area
 
         val copyBtn = JButton("Copy").apply {
-            addActionListener {
-                CopyPasteManager.getInstance().setContents(StringSelection(area.text))
-            }
+            addActionListener { CopyPasteManager.getInstance().setContents(StringSelection(area.text)) }
         }
         val insertBtn = JButton("Insert at Caret").apply {
             addActionListener {
@@ -610,11 +736,8 @@ class GravityPilotMainPanel(
                 WriteCommandAction.runWriteCommandAction(project) {
                     val doc = editor.document
                     val sel = editor.selectionModel
-                    if (sel.hasSelection()) {
-                        doc.replaceString(sel.selectionStart, sel.selectionEnd, codeOnly)
-                    } else {
-                        doc.insertString(editor.caretModel.offset, codeOnly)
-                    }
+                    if (sel.hasSelection()) doc.replaceString(sel.selectionStart, sel.selectionEnd, codeOnly)
+                    else doc.insertString(editor.caretModel.offset, codeOnly)
                 }
             }
         }
@@ -711,12 +834,25 @@ class GravityPilotMainPanel(
         activeWorkingLabel = null
     }
 
+    private fun persistCurrentConversation() {
+        currentConversation.agyConversationId = sessionService.getConversationId() ?: currentConversation.agyConversationId
+        conversationStore.upsert(currentConversation)
+        updateChatsButtonLabel()
+    }
+
     // --- AgySessionListener ---
 
     override fun onTurnStarted(prompt: String) {
         invokeEdt {
+            if (currentConversation.messages.isEmpty()) {
+                currentConversation.title = ConversationStore.makeTitle(prompt)
+            }
+            currentConversation.messages.add(ChatMessageRecord("user", prompt))
+            persistCurrentConversation()
+
             composer.setSendEnabled(false)
             stopButton.isEnabled = true
+            stopButton.isVisible = true
             addUserCard(prompt)
             addAssistantCard(showWorking = true)
         }
@@ -739,9 +875,8 @@ class GravityPilotMainPanel(
                 else -> "• $rawName (${event.state})$durationSuffix"
             }
             val existing = activeToolLabels[event.stepIndex]
-            if (existing != null) {
-                existing.text = labelText
-            } else {
+            if (existing != null) existing.text = labelText
+            else {
                 val lbl = JBLabel(labelText).apply {
                     font = font.deriveFont(11f)
                     foreground = UIUtil.getContextHelpForeground()
@@ -769,13 +904,17 @@ class GravityPilotMainPanel(
             stopWorkingIndicator()
             composer.setSendEnabled(true)
             stopButton.isEnabled = false
+            stopButton.isVisible = false
             val area = activeAssistantArea
+            val resolvedText = if (finalText.isNotBlank()) finalText else area?.text.orEmpty()
             if (area != null && finalText.isNotBlank() && area.text.trim() != finalText.trim()) {
                 area.text = finalText
             }
-            if (changedFiles.isNotEmpty()) {
-                refreshChangedFilesBar(changedFiles)
+            if (resolvedText.isNotBlank()) {
+                currentConversation.messages.add(ChatMessageRecord("assistant", resolvedText))
+                persistCurrentConversation()
             }
+            if (changedFiles.isNotEmpty()) refreshChangedFilesBar(changedFiles)
             scrollToBottom()
         }
     }
@@ -785,6 +924,9 @@ class GravityPilotMainPanel(
             stopWorkingIndicator()
             composer.setSendEnabled(true)
             stopButton.isEnabled = false
+            stopButton.isVisible = false
+            currentConversation.messages.add(ChatMessageRecord("error", message))
+            persistCurrentConversation()
             val area = activeAssistantArea
             if (area != null) {
                 area.append(if (area.text.isBlank()) "⚠ $message" else "\n\n⚠ $message")
@@ -798,14 +940,7 @@ class GravityPilotMainPanel(
 
     override fun onConversationReset() {
         invokeEdt {
-            stopWorkingIndicator()
-            composer.setSendEnabled(true)
-            stopButton.isEnabled = false
-            activeAssistantArea = null
-            activeToolPanel = null
-            activeToolLabels.clear()
-            refreshChangedFilesBar(emptyList())
-            addWelcomeCard()
+            startNewConversation()
         }
     }
 

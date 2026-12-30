@@ -132,6 +132,16 @@ class AgyStreamSessionService(
     }
 
     /**
+     * Switches the active backend session to a previously saved `agy` conversation ID
+     * without clearing saved history.
+     */
+    fun switchConversation(targetConversationId: String?) {
+        isBusy.set(false)
+        conversationId = targetConversationId?.takeIf { it.isNotBlank() }
+        backend.resetSession()
+    }
+
+    /**
      * Single-shot prompt invocation via the active [AgentBackend] (stdin stream-json by default,
      * avoiding Windows command-line length limits).
      */
