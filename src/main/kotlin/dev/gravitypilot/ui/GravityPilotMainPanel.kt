@@ -36,6 +36,10 @@ import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.GradientPaint
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
 import java.awt.GridLayout
 import java.awt.Rectangle
 import java.awt.datatransfer.StringSelection
@@ -50,6 +54,7 @@ import javax.swing.JPanel
 import javax.swing.ScrollPaneConstants
 import javax.swing.Scrollable
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 
 class GravityPilotMainPanel(
     private val project: Project,
@@ -108,6 +113,7 @@ class GravityPilotMainPanel(
     private var activeAssistantArea: JBTextArea? = null
     private var activeToolPanel: JPanel? = null
     private val activeToolLabels = LinkedHashMap<Int, JBLabel>()
+    private var activeWorkingLabel: WorkingShimmerLabel? = null
 
     // Changed Files checkpoint bar
     private val checkpointBar = JPanel(BorderLayout(4, 4)).apply {
@@ -531,13 +537,23 @@ class GravityPilotMainPanel(
         scrollToBottom()
     }
 
-    private fun addAssistantCard() {
+    private fun addAssistantCard(showWorking: Boolean = true) {
+        stopWorkingIndicator()
         activeToolLabels.clear()
         val toolsPanel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
         }
         activeToolPanel = toolsPanel
+
+        val workingLabel = WorkingShimmerLabel("Working").apply {
+            isVisible = showWorking
+            border = JBUI.Borders.empty(2, 0, 2, 0)
+        }
+        activeWorkingLabel = workingLabel
+        if (showWorking) {
+            workingLabel.start()
+        }
 
         val area = JBTextArea("").apply {
             isEditable = false
@@ -585,9 +601,16 @@ class GravityPilotMainPanel(
             add(actionBar, BorderLayout.EAST)
         }
 
+        val statusAndTools = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            add(workingLabel)
+            add(toolsPanel)
+        }
+
         val center = JPanel(BorderLayout(0, 4)).apply {
             isOpaque = false
-            add(toolsPanel, BorderLayout.NORTH)
+            add(statusAndTools, BorderLayout.NORTH)
             add(area, BorderLayout.CENTER)
         }
 
@@ -667,28 +690,40 @@ class GravityPilotMainPanel(
         }
     }
 
+    private fun stopWorkingIndicator() {
+        activeWorkingLabel?.stop()
+        activeWorkingLabel?.isVisible = false
+        activeWorkingLabel = null
+    }
+
     override fun onStepUpdate(event: AgyStreamEvent.StepUpdate) {
-        if (event.stepType == "tool" || !event.toolName.isNullOrBlank()) {
-            invokeEdt {
-                val panel = activeToolPanel ?: return@invokeEdt
-                val labelText = when (event.state) {
-                    "ACTIVE" -> "⟳ ${event.toolName ?: event.stepType}…"
-                    "DONE" -> "✓ ${event.toolName ?: event.stepType}"
-                    else -> "• ${event.toolName ?: event.stepType} (${event.state})"
-                }
-                val existing = activeToolLabels[event.stepIndex]
-                if (existing != null) {
-                    existing.text = labelText
-                } else {
-                    val lbl = JBLabel(labelText).apply {
-                        font = font.deriveFont(11f)
-                        foreground = UIUtil.getContextHelpForeground()
-                    }
-                    activeToolLabels[event.stepIndex] = lbl
-                    panel.add(lbl)
-                }
-                scrollToBottom()
+        if (event.stepType == "user_input" || event.stepType == "agent_response") return
+        invokeEdt {
+            val panel = activeToolPanel ?: return@invokeEdt
+            val rawName = event.toolName?.takeIf { it.isNotBlank() } ?: when (event.stepType.lowercase()) {
+                "thinking", "reasoning" -> "Thinking"
+                else -> event.stepType.replace('_', ' ').replaceFirstChar { it.uppercase() }
             }
+            val durationSuffix = event.durationSeconds?.takeIf { it > 0.0 }?.let {
+                " (${"%.1f".format(it)}s)"
+            }.orEmpty()
+            val labelText = when (event.state) {
+                "ACTIVE" -> "⟳ $rawName…"
+                "DONE" -> "✓ $rawName$durationSuffix"
+                else -> "• $rawName (${event.state})$durationSuffix"
+            }
+            val existing = activeToolLabels[event.stepIndex]
+            if (existing != null) {
+                existing.text = labelText
+            } else {
+                val lbl = JBLabel(labelText).apply {
+                    font = font.deriveFont(11f)
+                    foreground = UIUtil.getContextHelpForeground()
+                }
+                activeToolLabels[event.stepIndex] = lbl
+                panel.add(lbl)
+            }
+            scrollToBottom()
         }
     }
 
@@ -705,6 +740,7 @@ class GravityPilotMainPanel(
         changedFiles: List<ChangedFileEntry>
     ) {
         invokeEdt {
+            stopWorkingIndicator()
             sendButton.isEnabled = true
             stopButton.isEnabled = false
             val area = activeAssistantArea
@@ -720,13 +756,14 @@ class GravityPilotMainPanel(
 
     override fun onError(message: String) {
         invokeEdt {
+            stopWorkingIndicator()
             sendButton.isEnabled = true
             stopButton.isEnabled = false
             val area = activeAssistantArea
             if (area != null) {
                 area.append(if (area.text.isBlank()) "⚠ $message" else "\n\n⚠ $message")
             } else {
-                addAssistantCard()
+                addAssistantCard(showWorking = false)
                 activeAssistantArea?.text = "⚠ $message"
             }
             scrollToBottom()
@@ -735,6 +772,7 @@ class GravityPilotMainPanel(
 
     override fun onConversationReset() {
         invokeEdt {
+            stopWorkingIndicator()
             sendButton.isEnabled = true
             stopButton.isEnabled = false
             activeAssistantArea = null
@@ -751,6 +789,62 @@ class GravityPilotMainPanel(
     }
 
     override fun dispose() {
+        stopWorkingIndicator()
         sessionService.removeListener(this)
+    }
+
+    /**
+     * Smooth animated shimmer label shown while `agy` is processing a turn.
+     */
+    private class WorkingShimmerLabel(private val baseText: String) : JComponent() {
+        private var phase = -0.3f
+        private val startedAtMs = System.currentTimeMillis()
+        private val timer = Timer(60) {
+            phase += 0.055f
+            if (phase > 1.35f) phase = -0.35f
+            repaint()
+        }
+
+        init {
+            isOpaque = false
+            alignmentX = Component.LEFT_ALIGNMENT
+            font = UIUtil.getLabelFont().deriveFont(12f)
+        }
+
+        fun start() {
+            if (!timer.isRunning) timer.start()
+        }
+
+        fun stop() {
+            timer.stop()
+        }
+
+        override fun getPreferredSize(): Dimension {
+            val fm = getFontMetrics(font)
+            return Dimension(fm.stringWidth("$baseText (999s)") + 8, fm.height + 4)
+        }
+
+        override fun getMaximumSize(): Dimension = Dimension(Int.MAX_VALUE, preferredSize.height)
+
+        override fun paintComponent(g: Graphics) {
+            super.paintComponent(g)
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                g2.font = font
+                val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
+                val label = if (elapsedSec >= 2L) "$baseText (${elapsedSec}s)" else baseText
+                val fm = g2.fontMetrics
+                val textWidth = fm.stringWidth(label).coerceAtLeast(1)
+                val dim = JBColor(Color(0x6E737D), Color(0x6E737D))
+                val bright = JBColor(Color(0x1F2328), Color(0xD7DBE0))
+                val centerX = phase * textWidth
+                val band = (textWidth * 0.35f).coerceAtLeast(18f)
+                g2.paint = GradientPaint(centerX - band, 0f, dim, centerX, 0f, bright, true)
+                g2.drawString(label, 0, fm.ascent + 2)
+            } finally {
+                g2.dispose()
+            }
+        }
     }
 }
