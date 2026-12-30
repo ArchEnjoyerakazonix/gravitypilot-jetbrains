@@ -4,6 +4,8 @@ import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
@@ -134,12 +136,23 @@ class GravityPilotMainPanel(
     private val includeGitChip = JBCheckBox("Git Diff", false)
     private val smartNotebookChip = JBCheckBox("Smart .ipynb", true)
 
+    // Attachments
+    private val pendingAttachments = ArrayList<AttachmentItem>()
+    private val attachmentsPanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = JBUI.Borders.empty(2, 6, 0, 6)
+        isVisible = false
+    }
+
     // Composer
     private val promptInput = JBTextArea(3, 12).apply {
         lineWrap = true
         wrapStyleWord = true
         border = JBUI.Borders.empty(6, 8)
-        emptyText.text = "Ask GravityPilot… (Ctrl+Enter)"
+        emptyText.text = "Ask GravityPilot… (Ctrl+Enter, Ctrl+V image)"
+    }
+    private val attachButton = JButton("📎").apply {
+        toolTipText = "Attach images or files (also supports Drag & Drop and Ctrl+V image paste)"
     }
     private val sendButton = JButton("Send")
 
@@ -243,19 +256,34 @@ class GravityPilotMainPanel(
                 if (e.keyCode == KeyEvent.VK_ENTER && (e.isControlDown || e.isMetaDown)) {
                     e.consume()
                     sendFromComposer()
+                } else if (e.keyCode == KeyEvent.VK_V && (e.isControlDown || e.isMetaDown)) {
+                    val pasted = AttachmentSupport.readClipboardAttachments()
+                    if (pasted.isNotEmpty()) {
+                        e.consume()
+                        addAttachments(pasted)
+                    }
                 }
             }
         })
 
+        AttachmentSupport.installFileDropTarget(promptInput) { files ->
+            invokeEdt { addAttachments(files.map { AttachmentItem(it) }) }
+        }
+        AttachmentSupport.installFileDropTarget(attachmentsPanel) { files ->
+            invokeEdt { addAttachments(files.map { AttachmentItem(it) }) }
+        }
+
+        attachButton.addActionListener { openAttachmentChooser() }
         sendButton.addActionListener { sendFromComposer() }
 
         val sendBar = JPanel(BorderLayout(6, 0)).apply {
             border = JBUI.Borders.empty(4, 6, 6, 6)
             add(inputScroll, BorderLayout.CENTER)
-            val rightCol = JPanel(BorderLayout()).apply {
-                add(sendButton, BorderLayout.SOUTH)
+            val btnCol = JPanel(GridLayout(2, 1, 0, 3)).apply {
+                add(attachButton)
+                add(sendButton)
             }
-            add(rightCol, BorderLayout.EAST)
+            add(btnCol, BorderLayout.EAST)
         }
 
         val bottomDock = JPanel().apply {
@@ -263,6 +291,7 @@ class GravityPilotMainPanel(
             border = BorderFactory.createMatteBorder(1, 0, 0, 0, JBColor.border())
             add(checkpointBar)
             add(chipsPanel)
+            add(attachmentsPanel)
             add(sendBar)
         }
 
@@ -378,10 +407,78 @@ class GravityPilotMainPanel(
         sessionService.sendPrompt(displayPrompt, fullPrompt, mode = mode, effort = effort)
     }
 
+    private fun openAttachmentChooser() {
+        val descriptor = FileChooserDescriptor(true, false, false, false, false, true)
+            .withTitle("Attach Images or Files")
+        val selected = FileChooser.chooseFiles(descriptor, project, null)
+        val items = selected
+            .map { AttachmentItem(java.io.File(it.path)) }
+            .filter { it.file.isFile }
+        if (items.isNotEmpty()) {
+            addAttachments(items)
+        }
+    }
+
+    private fun addAttachments(items: List<AttachmentItem>) {
+        val existingPaths = pendingAttachments.map { it.file.absolutePath }.toMutableSet()
+        for (item in items) {
+            if (existingPaths.add(item.file.absolutePath)) {
+                pendingAttachments.add(item)
+            }
+        }
+        refreshAttachmentsPanel()
+    }
+
+    private fun refreshAttachmentsPanel() {
+        attachmentsPanel.removeAll()
+        if (pendingAttachments.isEmpty()) {
+            attachmentsPanel.isVisible = false
+            attachmentsPanel.revalidate()
+            attachmentsPanel.repaint()
+            return
+        }
+        for (item in pendingAttachments.toList()) {
+            val icon = if (item.isImage) "🖼" else "📄"
+            val row = JPanel(BorderLayout(4, 0)).apply {
+                isOpaque = false
+                border = JBUI.Borders.empty(1, 0)
+                add(JBLabel("$icon ${item.displayName} (${item.sizeLabel})").apply {
+                    font = font.deriveFont(11f)
+                }, BorderLayout.CENTER)
+                val removeBtn = JButton("×").apply {
+                    margin = JBUI.insets(0, 4)
+                    toolTipText = "Remove attachment"
+                    addActionListener {
+                        pendingAttachments.removeAll { it.file.absolutePath == item.file.absolutePath }
+                        refreshAttachmentsPanel()
+                    }
+                }
+                add(removeBtn, BorderLayout.EAST)
+            }
+            attachmentsPanel.add(row)
+        }
+        attachmentsPanel.isVisible = true
+        attachmentsPanel.revalidate()
+        attachmentsPanel.repaint()
+    }
+
     private fun sendFromComposer() {
         val text = promptInput.text.trim()
-        if (text.isEmpty() || sessionService.isRunningTurn()) return
+        val attachmentsSnapshot = pendingAttachments.toList()
+        if ((text.isEmpty() && attachmentsSnapshot.isEmpty()) || sessionService.isRunningTurn()) return
+
         promptInput.text = ""
+        pendingAttachments.clear()
+        refreshAttachmentsPanel()
+
+        val effectivePrompt = text.ifEmpty { "Analyze the attached file(s)/image(s)." }
+        val displayPrompt = if (attachmentsSnapshot.isEmpty()) {
+            effectivePrompt
+        } else {
+            val attLine = AttachmentSupport.formatDisplaySummary(attachmentsSnapshot)
+            if (text.isEmpty()) attLine else "$text\n[$attLine]"
+        }
+        val attachmentBlock = AttachmentSupport.formatPromptBlock(attachmentsSnapshot)
 
         val opts = ContextOptions(
             includeSelectionOrFile = includeSelectionChip.isSelected,
@@ -394,9 +491,10 @@ class GravityPilotMainPanel(
         val effort = effortValues.getOrElse(effortCombo.selectedIndex) { "" }
 
         ApplicationManager.getApplication().executeOnPooledThread {
-            val fullPrompt = IdeContextCollector.buildPromptWithContext(project, text, opts)
+            val basePrompt = IdeContextCollector.buildPromptWithContext(project, effectivePrompt, opts)
+            val fullPrompt = if (attachmentBlock.isBlank()) basePrompt else "$attachmentBlock\n\n$basePrompt"
             invokeEdt {
-                sessionService.sendPrompt(text, fullPrompt, mode = mode, effort = effort)
+                sessionService.sendPrompt(displayPrompt, fullPrompt, mode = mode, effort = effort)
             }
         }
     }
