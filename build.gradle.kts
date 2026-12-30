@@ -36,7 +36,8 @@ dependencies {
 
 java {
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(27))
+        val targetJdk = if (file("/opt/pycharm-2026.3.1").isDirectory) 27 else 21
+        languageVersion.set(JavaLanguageVersion.of(targetJdk))
     }
 }
 
