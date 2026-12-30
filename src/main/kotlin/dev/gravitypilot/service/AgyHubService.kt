@@ -50,9 +50,7 @@ class AgyHubService(private val project: Project) : Disposable {
             try {
                 val cmd = CrossPlatformProcess.buildCommand(exe, listOf("--hub", "--hub-port", port.toString()))
                 val workDir = project.basePath?.let(::File)?.takeIf { it.isDirectory }
-                val pb = CrossPlatformProcess.configureProcessBuilder(cmd, workDir)
-                pb.redirectErrorStream(true)
-                val proc = pb.start()
+                val proc = startWithPtyFallback(cmd, workDir)
                 hubProcess = proc
 
                 val foundUrl = AtomicBoolean(false)
@@ -84,6 +82,35 @@ class AgyHubService(private val project: Project) : Disposable {
         hubProcess = null
         currentUrl = null
         currentPort = 0
+    }
+
+    /**
+     * `agy --hub` only prints its bootstrap `http://localhost:<port>/#t=<token>` banner
+     * when attached to a real PTY. We invoke IntelliJ's bundled `com.pty4j.PtyProcessBuilder`
+     * via reflection so we work cross-platform (Linux/macOS/Windows ConPTY) with zero extra
+     * compile dependencies and full 2024.3–2026.3+ Plugin Verifier compatibility.
+     */
+    private fun startWithPtyFallback(cmd: List<String>, workDir: File?): Process {
+        val env = LinkedHashMap<String, String>(System.getenv())
+        CrossPlatformProcess.mergePathEnvironment(env, CrossPlatformProcess.defaultExtraBinaryDirs(env = env))
+
+        val ptyProc = runCatching {
+            val builderClass = Class.forName("com.pty4j.PtyProcessBuilder")
+            val ctor = builderClass.getConstructor(Array<String>::class.java)
+            val builder = ctor.newInstance(cmd.toTypedArray())
+            builderClass.getMethod("setEnvironment", Map::class.java).invoke(builder, env)
+            if (workDir != null) {
+                builderClass.getMethod("setDirectory", String::class.java).invoke(builder, workDir.absolutePath)
+            }
+            builderClass.getMethod("setRedirectErrorStream", Boolean::class.javaPrimitiveType).invoke(builder, true)
+            builderClass.getMethod("start").invoke(builder) as Process
+        }.getOrNull()
+
+        if (ptyProc != null) return ptyProc
+
+        return CrossPlatformProcess.configureProcessBuilder(cmd, workDir)
+            .redirectErrorStream(true)
+            .start()
     }
 
     private fun findFreePort(): Int =
