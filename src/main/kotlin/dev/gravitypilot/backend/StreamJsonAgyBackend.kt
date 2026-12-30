@@ -99,12 +99,16 @@ class StreamJsonAgyBackend(
             }
             out.lineSequence()
                 .map { it.trim() }
-                .filter { it.contains('\t') }
+                .filter { it.isNotEmpty() && !it.startsWith("Fetching ") }
                 .mapNotNull { line ->
-                    val parts = line.split('\t', limit = 2)
+                    val parts = when {
+                        line.contains('\t') -> line.split('\t', limit = 2)
+                        Regex("\\s{2,}").containsMatchIn(line) -> line.split(Regex("\\s{2,}"), limit = 2)
+                        else -> return@mapNotNull null
+                    }
                     val id = parts[0].trim()
                     val name = parts.getOrNull(1)?.trim().orEmpty()
-                    if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
+                    if (id.isEmpty() || name.isEmpty() || id.contains(' ')) return@mapNotNull null
                     val family = name.substringBefore(" (").trim().ifEmpty { name }
                     AgyModelOption(id = id, displayName = name, family = family)
                 }

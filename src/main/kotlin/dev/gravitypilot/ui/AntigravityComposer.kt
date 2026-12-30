@@ -18,10 +18,10 @@ import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
-import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Image
+import java.awt.RadialGradientPaint
 import java.awt.RenderingHints
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
@@ -169,7 +169,7 @@ class AntigravityComposer(
     }
 
     private val sendCircleButton = CircleArrowSendButton(accentBlue).apply {
-        toolTipText = "Send (Ctrl+Enter)"
+        toolTipText = "Send (Enter) • New line (Shift+Enter)"
         addActionListener { triggerSend() }
     }
 
@@ -231,9 +231,11 @@ class AntigravityComposer(
 
         promptInput.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                if (e.keyCode == KeyEvent.VK_ENTER && (e.isControlDown || e.isMetaDown)) {
-                    e.consume()
-                    triggerSend()
+                if (e.keyCode == KeyEvent.VK_ENTER) {
+                    if (!e.isShiftDown && !e.isAltDown) {
+                        e.consume()
+                        triggerSend()
+                    }
                 } else if (e.keyCode == KeyEvent.VK_V && (e.isControlDown || e.isMetaDown)) {
                     val pasted = AttachmentSupport.readClipboardAttachments()
                     if (pasted.isNotEmpty()) {
@@ -568,13 +570,24 @@ class AntigravityComposer(
 
     private fun showEffortSubmenu(family: String, options: List<AgyModelOption>) {
         val menu = roundedPopup()
-        menu.add(headerItem("$family — Reasoning Effort"))
+        val isOrchestrator = family.equals("Orchestrator", ignoreCase = true)
+        menu.add(headerItem(if (isOrchestrator) "Orchestrator — Planner Model" else "$family — Reasoning Effort"))
         for (opt in options) {
-            val effort = extractEffort(opt.displayName).ifEmpty { opt.displayName }
+            val rawLabel = extractEffort(opt.displayName).ifEmpty { opt.displayName }
+            val displayTitle = if (isOrchestrator) {
+                if (rawLabel.contains("Claude", true) || rawLabel.contains("Gemini", true)) rawLabel else "Gemini $rawLabel"
+            } else {
+                rawLabel
+            }
+            val itemIcon = if (isOrchestrator) {
+                if (rawLabel.contains("Claude", true)) ClaudeStarburstIcon() else GeminiSparkleIcon()
+            } else {
+                modelBrandIcon(family)
+            }
             menu.add(
                 menuRow(
-                    icon = modelBrandIcon(family),
-                    title = effort,
+                    icon = itemIcon,
+                    title = displayTitle,
                     dimSuffix = null,
                     selected = opt.id == selectedModelId,
                     trailing = null
@@ -1018,7 +1031,9 @@ class AntigravityComposer(
         override fun getPreferredSize(): Dimension {
             val fm = getFontMetrics(UIUtil.getLabelFont().deriveFont(11.5f))
             val suffix = if (selectedEffortText.isNotEmpty()) " $selectedEffortText" else ""
-            val w = 18 + fm.stringWidth(selectedFamily) + fm.stringWidth(suffix) + 18
+            val icon = modelBrandIcon(selectedFamily)
+            val lead = if (icon != null) 21 else 6
+            val w = lead + fm.stringWidth(selectedFamily) + fm.stringWidth(suffix) + 18
             return Dimension(w, 24)
         }
 
@@ -1031,14 +1046,16 @@ class AntigravityComposer(
                     g2.color = hoverRowBg
                     g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), 10f, 10f))
                 }
-                val icon = modelBrandIcon(selectedFamily) ?: GeminiSparkleIcon()
-                icon.paintIcon(this, g2, 4, (height - icon.iconHeight) / 2)
+                val icon = modelBrandIcon(selectedFamily)
+                if (icon != null) {
+                    icon.paintIcon(this, g2, 4, (height - icon.iconHeight) / 2)
+                }
 
                 val f = UIUtil.getLabelFont().deriveFont(11.5f)
                 g2.font = f
                 val fm = g2.fontMetrics
                 val baseY = (height + fm.ascent - fm.descent) / 2
-                var x = 21
+                var x = if (icon != null) 21 else 6
                 g2.color = mainText
                 g2.drawString(selectedFamily, x, baseY)
                 x += fm.stringWidth(selectedFamily)
@@ -1149,9 +1166,9 @@ class AntigravityComposer(
             val g2 = g.create() as Graphics2D
             try {
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                val cx = x + 7f
+                val cy = y + 7f
                 val path = Path2D.Float().apply {
-                    val cx = x + 7f
-                    val cy = y + 7f
                     moveTo(cx, y + 0.5f)
                     quadTo(cx + 1.1f, cy - 1.1f, x + 13.5f, cy)
                     quadTo(cx + 1.1f, cy + 1.1f, cx, y + 13.5f)
@@ -1159,11 +1176,25 @@ class AntigravityComposer(
                     quadTo(cx - 1.1f, cy - 1.1f, cx, y + 0.5f)
                     closePath()
                 }
-                g2.paint = GradientPaint(x.toFloat(), y.toFloat(), Color(0x34A853), x + 14f, y + 14f, Color(0x4285F4))
+                g2.clip(path)
+                g2.color = Color(0x4285F4)
                 g2.fill(path)
-                g2.paint = GradientPaint(x + 14f, y.toFloat(), Color(0xFBBC05), x.toFloat(), y + 14f, Color(0xEA4335))
-                g2.composite = java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_ATOP, 0.35f)
-                g2.fill(path)
+
+                val lobes = arrayOf(
+                    Triple(cx, y + 1f, Color(0xEA4335)),
+                    Triple(x + 1f, cy, Color(0xFBBC04)),
+                    Triple(cx, y + 13f, Color(0x34A853)),
+                    Triple(x + 13f, cy, Color(0x4285F4))
+                )
+                for ((lx, ly, color) in lobes) {
+                    val transparent = Color(color.red, color.green, color.blue, 0)
+                    g2.paint = RadialGradientPaint(
+                        lx, ly, 8.5f,
+                        floatArrayOf(0f, 1f),
+                        arrayOf(color, transparent)
+                    )
+                    g2.fill(path)
+                }
             } finally {
                 g2.dispose()
             }
