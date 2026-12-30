@@ -966,6 +966,7 @@ class GravityPilotMainPanel(
                 currentConversation.messages.add(ChatMessageRecord("assistant", resolvedText))
                 persistCurrentConversation()
             }
+            event?.usage?.let { composer.updateContextUsage(it) }
             if (changedFiles.isNotEmpty()) refreshChangedFilesBar(changedFiles)
             scrollToBottom()
         }

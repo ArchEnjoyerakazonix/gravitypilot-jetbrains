@@ -155,7 +155,7 @@ object AgyProtocolParser {
 
 object HubUrlParser {
     private val URL_REGEX = Regex("""https?://(?:localhost|127\.0\.0\.1):\d+[^\s"'<>]*""")
-    private val ANSI_REGEX = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
+    private val ANSI_REGEX = Regex("""\u001B\[[0-9;]*[A-Za-z]|\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)""")
 
     fun extractBootstrapUrl(line: String): String? {
         val clean = ANSI_REGEX.replace(line, "")

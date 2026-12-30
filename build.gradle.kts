@@ -18,7 +18,12 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        local("/opt/pycharm-2026.3.1")
+        val localPyCharm = file("/opt/pycharm-2026.3.1")
+        if (localPyCharm.isDirectory) {
+            local(localPyCharm)
+        } else {
+            intellijIdeaCommunity("2024.3.6")
+        }
         bundledPlugin("com.intellij.platform.vcs")
         bundledPlugin("com.intellij.modules.jcef")
         bundledPlugin("org.jetbrains.plugins.terminal")

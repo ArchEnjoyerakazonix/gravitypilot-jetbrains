@@ -9,6 +9,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import dev.gravitypilot.backend.AgyModelOption
 import dev.gravitypilot.backend.AgyUsageQuota
+import dev.gravitypilot.protocol.AgyUsage
 import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Color
@@ -118,7 +119,8 @@ class AntigravityComposer(
     private var selectedFamily: String = "Default"
     private var selectedEffortText: String = ""
     private var selectedPermission: PermissionPreset = PermissionPreset.REVIEW
-    private var quotaPercent: Int = 88
+    private var contextUsage: AgyUsage? = null
+    private var contextWindowLimit: Long = 512_000L
 
     private val cardBg = JBColor(Color(0xFFFFFF), Color(0x16181C))
     private val cardBorder = JBColor(Color(0xD0D7DE), Color(0x30333A))
@@ -258,8 +260,19 @@ class AntigravityComposer(
         sendCircleButton.repaint()
     }
 
-    fun setQuotaPercent(percent: Int) {
-        quotaPercent = percent.coerceIn(0, 100)
+    fun updateContextUsage(usage: AgyUsage?) {
+        contextUsage = usage
+        contextWindowLimit = if (selectedModelId.contains("claude", ignoreCase = true)) 200_000L else 512_000L
+        quotaRing.repaint()
+    }
+
+    fun getContextUsedPercent(): Int {
+        val u = contextUsage ?: return 0
+        val used = (u.inputTokens + u.cacheReadTokens + u.outputTokens).takeIf { it > 0L } ?: u.totalTokens
+        return ((used * 100L) / contextWindowLimit.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+    }
+
+    fun setQuotaPercent(@Suppress("UNUSED_PARAMETER") percent: Int) {
         quotaRing.repaint()
     }
 
@@ -576,6 +589,8 @@ class AntigravityComposer(
 
     private fun showUsagePopup() {
         val loadingPopup = roundedPopup()
+        loadingPopup.add(buildContextWindowSection())
+        loadingPopup.add(thinDivider())
         loadingPopup.add(headerItem("Usage (loading…)"))
         showAboveRightAligned(loadingPopup, quotaRing)
 
@@ -583,6 +598,8 @@ class AntigravityComposer(
             SwingUtilities.invokeLater {
                 loadingPopup.isVisible = false
                 val popup = roundedPopup()
+                popup.add(buildContextWindowSection())
+                popup.add(thinDivider())
                 popup.add(headerItem("Usage"))
                 if (quotas.isEmpty()) {
                     popup.add(headerItem("No quota data returned by agy usage"))
@@ -603,6 +620,106 @@ class AntigravityComposer(
                 showAboveRightAligned(popup, quotaRing)
             }
         }
+    }
+
+    private fun buildContextWindowSection(): JComponent {
+        val u = contextUsage
+        val maxTokens = contextWindowLimit.coerceAtLeast(1L)
+        val inputUsed = (u?.inputTokens ?: 0L) + (u?.cacheReadTokens ?: 0L)
+        val outputUsed = u?.outputTokens ?: 0L
+        val used = (inputUsed + outputUsed).takeIf { it > 0L } ?: (u?.totalTokens ?: 0L)
+        val free = (maxTokens - used).coerceAtLeast(0L)
+        val pct = ((used * 100L) / maxTokens).toInt().coerceIn(0, 100)
+        val fillColor = when {
+            pct >= 90 -> Color(0xE5534B)
+            pct >= 70 -> Color(0xE5B53F)
+            else -> Color(0x8B949E)
+        }
+
+        return JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            border = JBUI.Borders.empty(0, 0, 4, 0)
+
+            add(leftAlignedHeader("Context Window", bold = false))
+
+            val summaryRow = JPanel(BorderLayout(8, 0)).apply {
+                isOpaque = false
+                border = JBUI.Borders.empty(0, 14, 4, 14)
+                add(JBLabel("$pct% used").apply {
+                    font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 11.5f)
+                    foreground = mainText
+                }, BorderLayout.WEST)
+                add(JBLabel("${formatTokens(used)} of ${formatTokens(maxTokens)} tokens").apply {
+                    font = UIUtil.getLabelFont().deriveFont(11f)
+                    foreground = subtleText
+                }, BorderLayout.EAST)
+            }
+            add(summaryRow)
+
+            val bar = object : JComponent() {
+                init {
+                    preferredSize = Dimension(248, 10)
+                    maximumSize = Dimension(Int.MAX_VALUE, 10)
+                    border = JBUI.Borders.empty(2, 14, 2, 14)
+                }
+                override fun paintComponent(g: Graphics) {
+                    val g2 = g.create() as Graphics2D
+                    try {
+                        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                        val x = 14f
+                        val w = (width - 28).coerceAtLeast(1).toFloat()
+                        val h = 5f
+                        val y = (height - h) / 2f
+                        g2.color = JBColor(Color(0xD0D7DE), Color(0x2F323A))
+                        g2.fill(RoundRectangle2D.Float(x, y, w, h, h, h))
+                        if (used > 0L) {
+                            val usedW = (w * (used.toFloat() / maxTokens.toFloat())).coerceIn(h, w)
+                            g2.color = fillColor
+                            g2.fill(RoundRectangle2D.Float(x, y, usedW, h, h, h))
+                        }
+                    } finally {
+                        g2.dispose()
+                    }
+                }
+            }
+            add(bar)
+
+            add(contextLegendRow("●", Color(0x9BA1AA), "Input & cache", formatTokens(inputUsed)))
+            add(contextLegendRow("●", Color(0x6E7681), "Output", formatTokens(outputUsed)))
+            add(contextLegendRow("○", subtleText, "Free", formatTokens(free)))
+        }
+    }
+
+    private fun contextLegendRow(dot: String, dotColor: Color, label: String, value: String): JComponent =
+        JPanel(BorderLayout(6, 0)).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(1, 14, 1, 14)
+            val left = JPanel(FlowLayout(FlowLayout.LEFT, 5, 0)).apply {
+                isOpaque = false
+                add(JBLabel(dot).apply {
+                    font = UIUtil.getLabelFont().deriveFont(10f)
+                    foreground = dotColor
+                })
+                add(JBLabel(label).apply {
+                    font = UIUtil.getLabelFont().deriveFont(11f)
+                    foreground = mainText
+                })
+            }
+            add(left, BorderLayout.WEST)
+            add(JBLabel(value).apply {
+                font = UIUtil.getLabelFont().deriveFont(11f)
+                foreground = subtleText
+            }, BorderLayout.EAST)
+        }
+
+    private fun formatTokens(tokens: Long): String = when {
+        tokens >= 1_000_000L -> "${"%.1f".format(tokens / 1_000_000.0)}M"
+        tokens >= 1_000L -> {
+            val k = tokens / 1_000.0
+            if (k >= 100.0 || k % 1.0 == 0.0) "${k.toInt()}K" else "${"%.1f".format(k)}K"
+        }
+        else -> "$tokens"
     }
 
     private fun buildUsageRow(q: AgyUsageQuota): JComponent {
@@ -1004,12 +1121,21 @@ class AntigravityComposer(
             val g2 = g.create() as Graphics2D
             try {
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                val arc = Arc2D.Float(4f, 4f, 14f, 14f, 90f, -360f * (quotaPercent / 100f), Arc2D.OPEN)
-                g2.stroke = BasicStroke(1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                val pct = getContextUsedPercent()
+                g2.stroke = BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
                 g2.color = JBColor(Color(0xD0D7DE), Color(0x363A42))
                 g2.drawOval(4, 4, 14, 14)
-                g2.color = subtleText
-                g2.draw(arc)
+                val ringColor = when {
+                    pct >= 90 -> Color(0xE5534B)
+                    pct >= 70 -> Color(0xE5B53F)
+                    pct > 0 -> subtleText
+                    else -> JBColor(Color(0xD0D7DE), Color(0x363A42))
+                }
+                if (pct > 0) {
+                    val arc = Arc2D.Float(4f, 4f, 14f, 14f, 90f, -360f * (pct / 100f), Arc2D.OPEN)
+                    g2.color = ringColor
+                    g2.draw(arc)
+                }
             } finally {
                 g2.dispose()
             }
