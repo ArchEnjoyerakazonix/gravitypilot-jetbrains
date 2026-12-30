@@ -14,6 +14,11 @@ class GravityPilotToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val panel = GravityPilotMainPanel(project, toolWindow.disposable)
         Disposer.register(toolWindow.disposable, panel)
+        Disposer.register(toolWindow.disposable) {
+            synchronized(panels) {
+                panels.remove(project, panel)
+            }
+        }
         synchronized(panels) {
             panels[project] = panel
         }
