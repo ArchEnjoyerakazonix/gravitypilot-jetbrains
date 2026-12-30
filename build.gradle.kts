@@ -21,11 +21,11 @@ dependencies {
         val localPyCharm = file("/opt/pycharm-2026.3.1")
         if (localPyCharm.isDirectory) {
             local(localPyCharm)
+            bundledPlugin("com.intellij.platform.vcs")
+            bundledPlugin("com.intellij.modules.jcef")
         } else {
             intellijIdeaCommunity("2024.3.6")
         }
-        bundledPlugin("com.intellij.platform.vcs")
-        bundledPlugin("com.intellij.modules.jcef")
         bundledPlugin("org.jetbrains.plugins.terminal")
     }
 
