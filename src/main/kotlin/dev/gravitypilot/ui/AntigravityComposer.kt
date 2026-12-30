@@ -415,7 +415,7 @@ class AntigravityComposer(
     private fun showAddContextMenu() {
         val menu = roundedPopup()
         menu.add(headerItem("Add Context"))
-        menu.add(menuRow(AllIcons.Actions.Attach, "Files", null, false, null) {
+        menu.add(menuRow(PaperclipIcon(subtleText), "Files", null, false, null) {
             menu.isVisible = false
             onOpenFiles()
         })
@@ -1223,6 +1223,30 @@ class AntigravityComposer(
     }
 
     private class ShieldIconLabel(color: Color, alert: Boolean) : JBLabel(ShieldIcon(color, alert))
+
+    private class PaperclipIcon(private val color: Color) : Icon {
+        override fun getIconWidth(): Int = 14
+        override fun getIconHeight(): Int = 14
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.color = color
+                g2.stroke = BasicStroke(1.25f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                val path = Path2D.Float().apply {
+                    moveTo(x + 9.5f, y + 4.5f)
+                    lineTo(x + 5f, y + 9f)
+                    curveTo(x + 3.5f, y + 10.5f, x + 6f, y + 13f, x + 7.5f, y + 11.5f)
+                    lineTo(x + 11.5f, y + 7.5f)
+                    curveTo(x + 13.5f, y + 5.5f, x + 10.5f, y + 2.5f, x + 8.5f, y + 4.5f)
+                    lineTo(x + 4.5f, y + 8.5f)
+                }
+                g2.draw(path)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
 
     private class GaugeIcon(private val color: Color) : Icon {
         override fun getIconWidth(): Int = 14
