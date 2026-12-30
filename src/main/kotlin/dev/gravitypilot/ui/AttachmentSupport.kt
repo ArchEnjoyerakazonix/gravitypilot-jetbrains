@@ -1,5 +1,7 @@
 package dev.gravitypilot.ui
 
+import dev.gravitypilot.platform.CrossPlatformProcess
+import dev.gravitypilot.platform.OsFamily
 import java.awt.Graphics2D
 import java.awt.Image
 import java.awt.Toolkit
@@ -10,9 +12,12 @@ import java.awt.dnd.DropTargetAdapter
 import java.awt.dnd.DropTargetDropEvent
 import java.awt.image.BufferedImage
 import java.io.File
+import java.net.URI
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import javax.swing.JComponent
 
@@ -72,7 +77,7 @@ object AttachmentSupport {
             }
         }
 
-        // 2. Copied screenshot / image
+        // 2. Copied screenshot / image via Java AWT clipboard
         if (contents.isDataFlavorSupported(DataFlavor.imageFlavor)) {
             val image = runCatching {
                 contents.getTransferData(DataFlavor.imageFlavor) as? Image
@@ -85,8 +90,90 @@ object AttachmentSupport {
             }
         }
 
+        // 3. Linux Wayland / X11 fallback (Java Swing clipboard often misses wl-copy/screenshot images)
+        if (CrossPlatformProcess.currentOs() == OsFamily.LINUX) {
+            readLinuxNativeClipboardAttachments().takeIf { it.isNotEmpty() }?.let { return it }
+        }
+
         return emptyList()
     }
+
+    private fun readLinuxNativeClipboardAttachments(): List<AttachmentItem> {
+        val types = runCommandOutput(listOf("wl-paste", "--list-types"))
+            ?.lines()
+            ?.map { it.trim().lowercase(Locale.ROOT) }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+        if (types.isNotEmpty()) {
+            if ("text/uri-list" in types) {
+                val rawUris = runCommandOutput(listOf("wl-paste", "--type", "text/uri-list"))
+                val files = parseUriList(rawUris)
+                if (files.isNotEmpty()) return files.map { AttachmentItem(it) }
+            }
+            val imgMime = types.firstOrNull { it == "image/png" || it == "image/jpeg" || it == "image/webp" }
+            if (imgMime != null) {
+                val ext = imgMime.substringAfter('/').replace("jpeg", "jpg")
+                val saved = saveCommandBinary(listOf("wl-paste", "--type", imgMime), ext)
+                if (saved != null) return listOf(AttachmentItem(saved))
+            }
+        }
+
+        // X11 xclip fallback
+        val xTypes = runCommandOutput(listOf("xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"))
+            ?.lines()
+            ?.map { it.trim().lowercase(Locale.ROOT) }
+            .orEmpty()
+        if ("text/uri-list" in xTypes) {
+            val rawUris = runCommandOutput(listOf("xclip", "-selection", "clipboard", "-t", "text/uri-list", "-o"))
+            val files = parseUriList(rawUris)
+            if (files.isNotEmpty()) return files.map { AttachmentItem(it) }
+        }
+        val xImgMime = xTypes.firstOrNull { it == "image/png" || it == "image/jpeg" }
+        if (xImgMime != null) {
+            val ext = xImgMime.substringAfter('/').replace("jpeg", "jpg")
+            val saved = saveCommandBinary(listOf("xclip", "-selection", "clipboard", "-t", xImgMime, "-o"), ext)
+            if (saved != null) return listOf(AttachmentItem(saved))
+        }
+
+        return emptyList()
+    }
+
+    private fun parseUriList(raw: String?): List<File> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("file://") }
+            .mapNotNull { line ->
+                runCatching { File(URI(line)) }.getOrNull()?.takeIf { it.exists() }
+            }
+            .toList()
+    }
+
+    private fun runCommandOutput(cmd: List<String>): String? = runCatching {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(false).start()
+        val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+        if (!proc.waitFor(2, TimeUnit.SECONDS)) {
+            CrossPlatformProcess.killTree(proc)
+            return null
+        }
+        if (proc.exitValue() == 0) out else null
+    }.getOrNull()
+
+    private fun saveCommandBinary(cmd: List<String>, ext: String): File? = runCatching {
+        val targetDir = attachmentsDir()
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(Date())
+        val outFile = File(targetDir, "clipboard-$stamp.$ext")
+        val proc = ProcessBuilder(cmd).redirectErrorStream(false).start()
+        val bytes = proc.inputStream.readBytes()
+        if (!proc.waitFor(3, TimeUnit.SECONDS)) {
+            CrossPlatformProcess.killTree(proc)
+            return null
+        }
+        if (proc.exitValue() != 0 || bytes.isEmpty()) return null
+        outFile.writeBytes(bytes)
+        outFile
+    }.getOrNull()
 
     fun saveImageAsPng(image: Image, targetDir: File = attachmentsDir()): File? = runCatching {
         if (!targetDir.exists()) targetDir.mkdirs()

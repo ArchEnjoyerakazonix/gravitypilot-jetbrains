@@ -438,15 +438,17 @@ class GravityPilotMainPanel(
             val health = sessionService.checkCliHealth()
             invokeEdt {
                 statusLabel.text = when {
-                    health.installed && health.authenticated -> "● ${health.message}"
+                    health.installed && health.authenticated -> "agy ${health.version ?: ""}".trim()
                     health.installed -> "⚠ ${health.message}"
                     else -> "✗ ${health.message}"
                 }
                 statusLabel.foreground = when {
-                    health.installed && health.authenticated -> JBColor(Color(0x2E7D32), Color(0x69DB7C))
+                    health.installed && health.authenticated -> UIUtil.getContextHelpForeground()
                     health.installed -> JBColor(Color(0xB26A00), Color(0xFFD43B))
                     else -> JBColor(Color(0xC62828), Color(0xFF6B6B))
                 }
+                statusLabel.font = statusLabel.font.deriveFont(Font.PLAIN, 11f)
+                statusLabel.toolTipText = health.message
                 updateOnboardingBanner(health)
             }
             if (health.installed && health.authenticated) {
