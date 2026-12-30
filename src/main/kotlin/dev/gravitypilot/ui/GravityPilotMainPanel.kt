@@ -454,6 +454,10 @@ class GravityPilotMainPanel(
                 if (models.isNotEmpty()) {
                     invokeEdt { composer.setModels(models) }
                 }
+                val quotas = sessionService.getUsage()
+                quotas.firstOrNull()?.let { q ->
+                    invokeEdt { composer.setQuotaPercent(q.percentRemaining) }
+                }
             }
         }
     }

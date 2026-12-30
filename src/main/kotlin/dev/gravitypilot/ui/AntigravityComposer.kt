@@ -17,6 +17,7 @@ import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Image
@@ -25,13 +26,15 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.geom.Arc2D
 import java.awt.geom.Ellipse2D
+import java.awt.geom.Path2D
 import java.awt.geom.RoundRectangle2D
-import java.io.File
 import javax.imageio.ImageIO
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JMenu
@@ -39,9 +42,7 @@ import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JProgressBar
-import javax.swing.JSeparator
 import javax.swing.SwingUtilities
-import javax.swing.UIManager
 
 enum class PermissionPreset(
     val shortLabel: String,
@@ -89,9 +90,10 @@ enum class PermissionPreset(
 
 /**
  * Antigravity-styled rounded composer card matching the desktop UI:
- * - Thumbnail strip with overlaid circular × buttons for attached images/files/folders.
- * - Borderless transparent prompt input with placeholder `Ask anything, @ to mention, / for actions`.
- * - Ghost flat bottom toolbar: `+` Add Context popup | Model selector (real `agy models` + `agy usage`) | Permission shield pill | circular blue `→` send button.
+ * - Rounded dark card (`18px`), proportional sans-serif input font, borderless hover pills.
+ * - Image thumbnail strip with circular × removal badges.
+ * - Custom vector Gemini sparkle & Claude starburst icons, circular quota ring (`agy usage`).
+ * - Custom rounded Model selector popup with family + dim effort label, `#2B2E35` hover pill, and effort submenus.
  */
 class AntigravityComposer(
     private val onSend: (text: String, attachments: List<AttachmentItem>, modelId: String, permission: PermissionPreset) -> Unit,
@@ -114,19 +116,23 @@ class AntigravityComposer(
     private val pendingAttachments = ArrayList<AttachmentItem>()
     private var availableModels: List<AgyModelOption> = emptyList()
     private var selectedModelId: String = ""
-    private var selectedModelLabel: String = "Default Model"
+    private var selectedFamily: String = "Default"
+    private var selectedEffortText: String = ""
     private var selectedPermission: PermissionPreset = PermissionPreset.REVIEW
+    private var quotaPercent: Int = 88
 
-    private val cardBg = JBColor(Color(0xFFFFFF), Color(0x18191C))
-    private val cardBorder = JBColor(Color(0xD0D7DE), Color(0x32353B))
+    private val cardBg = JBColor(Color(0xFFFFFF), Color(0x16181C))
+    private val cardBorder = JBColor(Color(0xD0D7DE), Color(0x30333A))
+    private val popupBg = JBColor(Color(0xFFFFFF), Color(0x1C1E22))
+    private val hoverRowBg = JBColor(Color(0xEAECEF), Color(0x2B2E35))
+    private val dividerColor = JBColor(Color(0xE1E4E8), Color(0x2C2F36))
     private val subtleText = JBColor(Color(0x656D76), Color(0x8B949E))
     private val mainText = JBColor(Color(0x1F2328), Color(0xE6EDF3))
-    private val popupBg = JBColor(Color(0xFFFFFF), Color(0x202226))
     private val accentBlue = Color(0x1D9BF0)
 
     private val attachmentsStrip = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4)).apply {
         isOpaque = false
-        border = JBUI.Borders.empty(6, 8, 0, 8)
+        border = JBUI.Borders.empty(6, 10, 0, 10)
         isVisible = false
     }
 
@@ -134,23 +140,31 @@ class AntigravityComposer(
         lineWrap = true
         wrapStyleWord = true
         isOpaque = false
-        border = JBUI.Borders.empty(8, 12, 4, 12)
+        font = UIUtil.getLabelFont().deriveFont(13f)
+        border = JBUI.Borders.empty(9, 12, 4, 12)
         foreground = mainText
         caretColor = mainText
         emptyText.text = "Ask anything, @ to mention, / for actions"
     }
 
     private val plusButton = GhostIconButton("+", tooltip = "Add Context").apply {
-        font = font.deriveFont(Font.PLAIN, 16f)
+        font = UIUtil.getLabelFont().deriveFont(17f)
         addActionListener { showAddContextMenu() }
     }
 
-    private val modelPill = GhostPillButton("✦ $selectedModelLabel ⌄", tooltip = "Select model (agy models)").apply {
+    private val modelPill = ModelPillButton().apply {
+        toolTipText = "Select model (agy models)"
         addActionListener { showModelMenu() }
     }
 
-    private val permissionPill = GhostPillButton("🛡 ${selectedPermission.shortLabel} ⌄", tooltip = "Local Permissions").apply {
+    private val permissionPill = ShieldPillButton().apply {
+        toolTipText = "Local Permissions"
         addActionListener { showPermissionMenu() }
+    }
+
+    private val quotaRing = QuotaRingButton().apply {
+        toolTipText = "View Usage Quota (agy usage)"
+        addActionListener { showUsagePopup() }
     }
 
     private val sendCircleButton = CircleArrowSendButton(accentBlue).apply {
@@ -198,6 +212,7 @@ class AntigravityComposer(
         val rightBar = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
             isOpaque = false
             add(permissionPill)
+            add(quotaRing)
             add(sendCircleButton)
         }
 
@@ -244,23 +259,37 @@ class AntigravityComposer(
         sendCircleButton.repaint()
     }
 
+    fun setQuotaPercent(percent: Int) {
+        quotaPercent = percent.coerceIn(0, 100)
+        quotaRing.repaint()
+    }
+
     fun setModels(models: List<AgyModelOption>) {
         availableModels = models
         if (selectedModelId.isEmpty() && models.isNotEmpty()) {
             val preferred = models.firstOrNull { it.id.contains("helium-medium", ignoreCase = true) }
                 ?: models.first()
-            selectedModelId = preferred.id
-            selectedModelLabel = preferred.displayName
-            modelPill.text = "✦ $selectedModelLabel ⌄"
+            applySelectedModel(preferred)
         }
+    }
+
+    private fun applySelectedModel(opt: AgyModelOption) {
+        selectedModelId = opt.id
+        selectedFamily = opt.family
+        selectedEffortText = extractEffort(opt.displayName)
+        modelPill.revalidate()
+        modelPill.repaint()
+    }
+
+    private fun extractEffort(displayName: String): String {
+        val m = Regex("\\(([^)]+)\\)").find(displayName)
+        return m?.groupValues?.get(1)?.trim().orEmpty()
     }
 
     fun addAttachments(items: List<AttachmentItem>) {
         val existing = pendingAttachments.map { it.file.absolutePath }.toMutableSet()
         for (item in items) {
-            if (existing.add(item.file.absolutePath)) {
-                pendingAttachments.add(item)
-            }
+            if (existing.add(item.file.absolutePath)) pendingAttachments.add(item)
         }
         rebuildAttachmentStrip()
     }
@@ -287,13 +316,8 @@ class AntigravityComposer(
             repaint()
             return
         }
-
         for (item in pendingAttachments.toList()) {
-            if (item.isImage) {
-                attachmentsStrip.add(buildImageThumbnailChip(item))
-            } else {
-                attachmentsStrip.add(buildFilePillChip(item))
-            }
+            attachmentsStrip.add(if (item.isImage) buildImageThumbnailChip(item) else buildFilePillChip(item))
         }
         attachmentsStrip.isVisible = true
         revalidate()
@@ -307,19 +331,15 @@ class AntigravityComposer(
         }.getOrNull()
 
         return object : JComponent() {
-            private val sizePx = 46
             init {
-                preferredSize = Dimension(sizePx, sizePx)
+                preferredSize = Dimension(46, 46)
                 minimumSize = preferredSize
                 maximumSize = preferredSize
                 toolTipText = "${item.displayName} (${item.sizeLabel}) — click × to remove"
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 addMouseListener(object : MouseAdapter() {
                     override fun mouseClicked(e: MouseEvent) {
-                        // Top-right corner removes attachment
-                        if (e.x >= width - 18 && e.y <= 18) {
-                            removeAttachment(item)
-                        }
+                        if (e.x >= width - 18 && e.y <= 18) removeAttachment(item)
                     }
                 })
             }
@@ -330,17 +350,12 @@ class AntigravityComposer(
                     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                     val clip = RoundRectangle2D.Float(1f, 3f, 42f, 42f, 8f, 8f)
                     g2.clip(clip)
-                    if (thumbImage != null) {
-                        g2.drawImage(thumbImage, 1, 3, 42, 42, null)
-                    } else {
-                        g2.color = Color(0x2F3238)
-                        g2.fill(clip)
-                    }
+                    if (thumbImage != null) g2.drawImage(thumbImage, 1, 3, 42, 42, null)
+                    else { g2.color = Color(0x2F3238); g2.fill(clip) }
                     g2.clip = null
                     g2.color = cardBorder
                     g2.draw(clip)
 
-                    // Circular × badge in top-right corner
                     val badge = Ellipse2D.Float(width - 15f, 1f, 14f, 14f)
                     g2.color = Color(0x16181C)
                     g2.fill(badge)
@@ -361,7 +376,7 @@ class AntigravityComposer(
 
     private fun buildFilePillChip(item: AttachmentItem): JComponent {
         val icon = if (item.isFolder) "📁" else "📄"
-        val pill = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+        return JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
             isOpaque = true
             background = JBColor(Color(0xEBEEF2), Color(0x262930))
             border = BorderFactory.createLineBorder(cardBorder, 1, true)
@@ -369,19 +384,15 @@ class AntigravityComposer(
                 font = font.deriveFont(11f)
                 foreground = mainText
             })
-            val removeLbl = JBLabel("×").apply {
+            add(JBLabel("×").apply {
                 font = font.deriveFont(Font.BOLD, 11f)
                 foreground = subtleText
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 addMouseListener(object : MouseAdapter() {
-                    override fun mouseClicked(e: MouseEvent) {
-                        removeAttachment(item)
-                    }
+                    override fun mouseClicked(e: MouseEvent) { removeAttachment(item) }
                 })
-            }
-            add(removeLbl)
+            })
         }
-        return pill
     }
 
     private fun removeAttachment(item: AttachmentItem) {
@@ -390,22 +401,36 @@ class AntigravityComposer(
     }
 
     private fun showAddContextMenu() {
-        val menu = styledPopup()
+        val menu = roundedPopup()
         menu.add(headerItem("Add Context"))
-        menu.add(styledItem("Files", AllIcons.Actions.Attach) { onOpenFiles() })
-        menu.add(styledItem("Folder", AllIcons.Nodes.Folder) { onOpenFolder() })
-        menu.add(styledItem("Paste from Clipboard", AllIcons.Actions.MenuPaste) { pasteFromClipboard() })
+        menu.add(menuRow(AllIcons.Actions.Attach, "Files", null, false, null) {
+            menu.isVisible = false
+            onOpenFiles()
+        })
+        menu.add(menuRow(AllIcons.Nodes.Folder, "Folder", null, false, null) {
+            menu.isVisible = false
+            onOpenFolder()
+        })
+        menu.add(menuRow(AllIcons.Actions.MenuPaste, "Paste from Clipboard", null, false, null) {
+            menu.isVisible = false
+            pasteFromClipboard()
+        })
 
         val mentions = JMenu("Mentions").apply {
-            icon = null
             foreground = mainText
             background = popupBg
             isOpaque = true
+            border = JBUI.Borders.empty(5, 10, 5, 10)
             for (toggle in ContextToggle.entries) {
                 val activeMark = if (isContextEnabled(toggle)) "✓ " else "   "
-                add(styledItem("$activeMark${toggle.mention} — ${toggle.label}", null) {
-                    onToggleContext(toggle)
-                    promptInput.requestFocusInWindow()
+                add(JMenuItem("$activeMark${toggle.mention} — ${toggle.label}").apply {
+                    foreground = mainText
+                    background = popupBg
+                    isOpaque = true
+                    addActionListener {
+                        onToggleContext(toggle)
+                        promptInput.requestFocusInWindow()
+                    }
                 })
             }
         }
@@ -415,16 +440,17 @@ class AntigravityComposer(
             foreground = mainText
             background = popupBg
             isOpaque = true
-            add(styledItem("Explain active code", AllIcons.Actions.QuickfixBulb) {
+            border = JBUI.Borders.empty(5, 10, 5, 10)
+            add(simpleActionItem("Explain active code") {
                 onQuickAction("Explain the active code clearly and concisely.", null)
             })
-            add(styledItem("Fix IDE problems", AllIcons.Actions.Lightning) {
+            add(simpleActionItem("Fix IDE problems") {
                 onQuickAction("Fix the current IDE errors/warnings.", ContextToggle.PROBLEMS)
             })
-            add(styledItem("Review Git diff", AllIcons.Actions.Diff) {
+            add(simpleActionItem("Review Git diff") {
                 onQuickAction("Review my current Git diff for bugs and edge cases.", ContextToggle.GIT)
             })
-            add(styledItem("Write unit tests", AllIcons.Nodes.Test) {
+            add(simpleActionItem("Write unit tests") {
                 onQuickAction("Write focused unit tests for the active code.", null)
             })
         }
@@ -433,17 +459,24 @@ class AntigravityComposer(
         showAbove(menu, plusButton)
     }
 
+    private fun simpleActionItem(text: String, action: () -> Unit): JMenuItem = JMenuItem(text).apply {
+        foreground = mainText
+        background = popupBg
+        isOpaque = true
+        addActionListener { action() }
+    }
+
     private fun showModelMenu() {
-        val menu = styledPopup()
+        val menu = roundedPopup()
         val headerRow = JPanel(BorderLayout(8, 0)).apply {
             isOpaque = false
-            border = JBUI.Borders.empty(4, 10, 4, 8)
+            border = JBUI.Borders.empty(4, 12, 6, 10)
             add(JBLabel("Model").apply {
-                font = font.deriveFont(11f)
+                font = UIUtil.getLabelFont().deriveFont(11.5f)
                 foreground = subtleText
             }, BorderLayout.WEST)
-            val refreshLbl = JBLabel("↻").apply {
-                font = font.deriveFont(13f)
+            add(JBLabel("↻").apply {
+                font = UIUtil.getLabelFont().deriveFont(14f)
                 foreground = subtleText
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 toolTipText = "Refresh models from agy"
@@ -458,13 +491,13 @@ class AntigravityComposer(
                         }
                     }
                 })
-            }
-            add(refreshLbl, BorderLayout.EAST)
+            }, BorderLayout.EAST)
         }
         menu.add(headerRow)
 
         if (availableModels.isEmpty()) {
-            menu.add(styledItem("Load models from agy…", null) {
+            menu.add(menuRow(null, "Load models from agy…", null, false, null) {
+                menu.isVisible = false
                 onRefreshModels { loaded ->
                     SwingUtilities.invokeLater {
                         setModels(loaded)
@@ -478,67 +511,97 @@ class AntigravityComposer(
                 grouped.getOrPut(m.family) { ArrayList() }.add(m)
             }
             for ((family, options) in grouped) {
-                if (options.size == 1) {
-                    val opt = options.first()
-                    val mark = if (opt.id == selectedModelId) "✓ " else ""
-                    menu.add(styledItem("$mark✦ ${opt.displayName}", null) {
-                        selectedModelId = opt.id
-                        selectedModelLabel = opt.displayName
-                        modelPill.text = "✦ $selectedModelLabel ⌄"
-                    })
-                } else {
-                    val sub = JMenu("✦ $family").apply {
-                        foreground = mainText
-                        background = popupBg
-                        isOpaque = true
-                        for (opt in options) {
-                            val mark = if (opt.id == selectedModelId) "✓ " else ""
-                            add(styledItem("$mark${opt.displayName}", null) {
-                                selectedModelId = opt.id
-                                selectedModelLabel = opt.displayName
-                                modelPill.text = "✦ $selectedModelLabel ⌄"
-                            })
+                val isSelectedFamily = options.any { it.id == selectedModelId }
+                val activeOpt = options.firstOrNull { it.id == selectedModelId }
+                    ?: options.firstOrNull { it.displayName.contains("Medium", true) }
+                    ?: options.first()
+                val effortLabel = extractEffort(activeOpt.displayName)
+                val brandIcon = modelBrandIcon(family)
+
+                menu.add(
+                    menuRow(
+                        icon = brandIcon,
+                        title = family,
+                        dimSuffix = effortLabel.ifEmpty { null },
+                        selected = isSelectedFamily,
+                        trailing = if (options.size > 1) "›" else null
+                    ) {
+                        menu.isVisible = false
+                        if (options.size == 1) {
+                            applySelectedModel(options.first())
+                        } else {
+                            showEffortSubmenu(family, options)
                         }
                     }
-                    menu.add(sub)
-                }
+                )
             }
         }
 
-        menu.add(JSeparator())
-        menu.add(styledItem("View Usage", AllIcons.General.InspectionsOK) {
-            showUsagePopup()
-        })
+        menu.add(thinDivider())
+        menu.add(
+            menuRow(
+                icon = GaugeIcon(subtleText),
+                title = "View Usage",
+                dimSuffix = null,
+                selected = false,
+                trailing = "›"
+            ) {
+                menu.isVisible = false
+                showUsagePopup()
+            }
+        )
 
         showAbove(menu, modelPill)
     }
 
+    private fun showEffortSubmenu(family: String, options: List<AgyModelOption>) {
+        val menu = roundedPopup()
+        menu.add(headerItem("$family — Reasoning Effort"))
+        for (opt in options) {
+            val effort = extractEffort(opt.displayName).ifEmpty { opt.displayName }
+            menu.add(
+                menuRow(
+                    icon = modelBrandIcon(family),
+                    title = effort,
+                    dimSuffix = null,
+                    selected = opt.id == selectedModelId,
+                    trailing = null
+                ) {
+                    applySelectedModel(opt)
+                    menu.isVisible = false
+                }
+            )
+        }
+        showAbove(menu, modelPill)
+    }
+
     private fun showUsagePopup() {
-        val loadingPopup = styledPopup()
+        val loadingPopup = roundedPopup()
         loadingPopup.add(headerItem("Usage Quota (loading…)"))
         showAbove(loadingPopup, modelPill)
 
         onLoadUsage { quotas ->
             SwingUtilities.invokeLater {
                 loadingPopup.isVisible = false
-                val popup = styledPopup()
-                popup.add(headerItem("Account Usage Quota"))
+                val popup = roundedPopup()
+                popup.add(headerItem("Usage Quota"))
                 if (quotas.isEmpty()) {
                     popup.add(headerItem("No quota data returned by agy usage"))
                 } else {
+                    quotas.firstOrNull()?.let { setQuotaPercent(it.percentRemaining) }
                     for (q in quotas) {
-                        val row = JPanel(BorderLayout(6, 2)).apply {
+                        val row = JPanel(BorderLayout(6, 3)).apply {
                             isOpaque = false
-                            border = JBUI.Borders.empty(4, 10, 4, 10)
+                            border = JBUI.Borders.empty(5, 12, 5, 12)
                             add(JBLabel("${q.group} · ${q.window}").apply {
-                                font = font.deriveFont(11f)
+                                font = UIUtil.getLabelFont().deriveFont(11f)
                                 foreground = mainText
                             }, BorderLayout.NORTH)
                             val bar = JProgressBar(0, 100).apply {
                                 value = q.percentRemaining.coerceIn(0, 100)
                                 isStringPainted = true
                                 string = "${q.percentRemaining}% left"
-                                preferredSize = Dimension(220, 16)
+                                preferredSize = Dimension(230, 16)
                             }
                             add(bar, BorderLayout.CENTER)
                         }
@@ -551,56 +614,65 @@ class AntigravityComposer(
     }
 
     private fun showPermissionMenu() {
-        val menu = styledPopup()
+        val menu = roundedPopup()
         menu.add(headerItem("Local Permissions"))
         for (preset in PermissionPreset.entries) {
-            val item = JPanel(BorderLayout(8, 1)).apply {
-                isOpaque = true
-                background = popupBg
-                border = JBUI.Borders.empty(6, 10, 6, 10)
-                cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-
-                val textCol = JPanel().apply {
-                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            val row = object : JPanel(BorderLayout(8, 1)) {
+                private var hovered = false
+                init {
                     isOpaque = false
-                    add(JBLabel(preset.title).apply {
-                        font = font.deriveFont(Font.BOLD, 12f)
-                        foreground = mainText
-                    })
-                    add(JBLabel(preset.subtitle).apply {
-                        font = font.deriveFont(10.5f)
-                        foreground = subtleText
+                    border = JBUI.Borders.empty(6, 12, 6, 12)
+                    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                    val textCol = JPanel().apply {
+                        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                        isOpaque = false
+                        add(JBLabel(preset.title).apply {
+                            font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
+                            foreground = mainText
+                        })
+                        add(JBLabel(preset.subtitle).apply {
+                            font = UIUtil.getLabelFont().deriveFont(10.5f)
+                            foreground = subtleText
+                        })
+                    }
+                    add(ShieldIconLabel(subtleText, preset == PermissionPreset.TURBO), BorderLayout.WEST)
+                    add(textCol, BorderLayout.CENTER)
+                    if (preset == selectedPermission) {
+                        add(JBLabel("✓").apply { foreground = mainText }, BorderLayout.EAST)
+                    }
+                    addMouseListener(object : MouseAdapter() {
+                        override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+                        override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
+                        override fun mouseClicked(e: MouseEvent) {
+                            selectedPermission = preset
+                            permissionPill.repaint()
+                            menu.isVisible = false
+                        }
                     })
                 }
-                add(textCol, BorderLayout.CENTER)
-                if (preset == selectedPermission) {
-                    add(JBLabel("✓").apply { foreground = accentBlue }, BorderLayout.EAST)
+
+                override fun paintComponent(g: Graphics) {
+                    if (hovered) {
+                        val g2 = g.create() as Graphics2D
+                        try {
+                            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                            g2.color = hoverRowBg
+                            g2.fill(RoundRectangle2D.Float(4f, 1f, width - 8f, height - 2f, 8f, 8f))
+                        } finally {
+                            g2.dispose()
+                        }
+                    }
+                    super.paintComponent(g)
                 }
-                addMouseListener(object : MouseAdapter() {
-                    override fun mouseEntered(e: MouseEvent) {
-                        background = JBColor(Color(0xEAECEF), Color(0x2D3138))
-                    }
-                    override fun mouseExited(e: MouseEvent) {
-                        background = popupBg
-                    }
-                    override fun mouseClicked(e: MouseEvent) {
-                        selectedPermission = preset
-                        permissionPill.text = "🛡 ${preset.shortLabel} ⌄"
-                        menu.isVisible = false
-                    }
-                })
             }
-            menu.add(item)
+            menu.add(row)
         }
         showAbove(menu, permissionPill)
     }
 
     private fun pasteFromClipboard() {
         val files = AttachmentSupport.readClipboardAttachments()
-        if (files.isNotEmpty()) {
-            addAttachments(files)
-            return
-        }
+        if (files.isNotEmpty()) { addAttachments(files); return }
         val text = AttachmentSupport.readClipboardText()
         if (!text.isNullOrBlank()) {
             val cur = promptInput.text
@@ -609,32 +681,355 @@ class AntigravityComposer(
         }
     }
 
-    private fun styledPopup(): JPopupMenu = JPopupMenu().apply {
-        background = popupBg
-        border = BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(cardBorder, 1, true),
-            JBUI.Borders.empty(4, 0)
-        )
+    private fun modelBrandIcon(family: String): Icon? = when {
+        family.contains("Claude", ignoreCase = true) -> ClaudeStarburstIcon()
+        family.contains("Orchestrator", ignoreCase = true) -> null
+        else -> GeminiSparkleIcon()
+    }
+
+    private fun roundedPopup(): JPopupMenu = object : JPopupMenu() {
+        override fun paintComponent(g: Graphics) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                val rr = RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 14f, 14f)
+                g2.color = popupBg
+                g2.fill(rr)
+                g2.color = cardBorder
+                g2.stroke = BasicStroke(1f)
+                g2.draw(rr)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }.apply {
+        isOpaque = false
+        border = JBUI.Borders.empty(6, 2, 6, 2)
+    }
+
+    private fun thinDivider(): JComponent = object : JComponent() {
+        init {
+            preferredSize = Dimension(240, 9)
+            maximumSize = Dimension(Int.MAX_VALUE, 9)
+        }
+        override fun paintComponent(g: Graphics) {
+            g.color = dividerColor
+            g.drawLine(10, height / 2, width - 10, height / 2)
+        }
     }
 
     private fun headerItem(text: String): JComponent = JBLabel(text).apply {
-        font = font.deriveFont(11f)
+        font = UIUtil.getLabelFont().deriveFont(11.5f)
         foreground = subtleText
-        border = JBUI.Borders.empty(4, 10, 4, 10)
+        border = JBUI.Borders.empty(4, 12, 4, 12)
     }
 
-    private fun styledItem(text: String, icon: javax.swing.Icon?, action: () -> Unit): JMenuItem =
-        JMenuItem(text, icon).apply {
-            foreground = mainText
-            background = popupBg
-            isOpaque = true
-            border = JBUI.Borders.empty(5, 10, 5, 12)
-            addActionListener { action() }
+    private fun menuRow(
+        icon: Icon?,
+        title: String,
+        dimSuffix: String?,
+        selected: Boolean,
+        trailing: String?,
+        onClick: () -> Unit
+    ): JComponent = object : JPanel(BorderLayout(8, 0)) {
+        private var hovered = false
+        init {
+            isOpaque = false
+            border = JBUI.Borders.empty(6, 12, 6, 12)
+            preferredSize = Dimension(250, 30)
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+
+            val left = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+                isOpaque = false
+                if (icon != null) {
+                    add(JBLabel(icon))
+                } else {
+                    add(Box.createHorizontalStrut(14))
+                }
+                add(JBLabel(title).apply {
+                    font = UIUtil.getLabelFont().deriveFont(12f)
+                    foreground = mainText
+                })
+                if (!dimSuffix.isNullOrBlank()) {
+                    add(JBLabel(dimSuffix).apply {
+                        font = UIUtil.getLabelFont().deriveFont(11.5f)
+                        foreground = subtleText
+                    })
+                }
+            }
+            add(left, BorderLayout.CENTER)
+
+            val rightText = when {
+                selected -> "✓"
+                trailing != null -> trailing
+                else -> ""
+            }
+            if (rightText.isNotEmpty()) {
+                add(JBLabel(rightText).apply {
+                    font = UIUtil.getLabelFont().deriveFont(if (selected) 12f else 13f)
+                    foreground = if (selected) mainText else subtleText
+                }, BorderLayout.EAST)
+            }
+
+            addMouseListener(object : MouseAdapter() {
+                override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+                override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
+                override fun mouseClicked(e: MouseEvent) { onClick() }
+            })
         }
+
+        override fun paintComponent(g: Graphics) {
+            if (hovered) {
+                val g2 = g.create() as Graphics2D
+                try {
+                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                    g2.color = hoverRowBg
+                    g2.fill(RoundRectangle2D.Float(4f, 1f, width - 8f, height - 2f, 8f, 8f))
+                } finally {
+                    g2.dispose()
+                }
+            }
+            super.paintComponent(g)
+        }
+    }
 
     private fun showAbove(menu: JPopupMenu, anchor: Component) {
         val h = menu.preferredSize.height
-        menu.show(anchor, 0, -h - 4)
+        menu.show(anchor, 0, -h - 6)
+    }
+
+    // --- Custom composer pills & vector icons ---
+
+    private inner class ModelPillButton : JButton() {
+        private var hovered = false
+        init {
+            isOpaque = false
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isFocusPainted = false
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            border = JBUI.Borders.empty(3, 6, 3, 6)
+            addMouseListener(object : MouseAdapter() {
+                override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+                override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
+            })
+        }
+
+        override fun getPreferredSize(): Dimension {
+            val fm = getFontMetrics(UIUtil.getLabelFont().deriveFont(11.5f))
+            val suffix = if (selectedEffortText.isNotEmpty()) " $selectedEffortText" else ""
+            val w = 18 + fm.stringWidth(selectedFamily) + fm.stringWidth(suffix) + 18
+            return Dimension(w, 24)
+        }
+
+        override fun paintComponent(g: Graphics) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                if (hovered) {
+                    g2.color = hoverRowBg
+                    g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), 10f, 10f))
+                }
+                val icon = modelBrandIcon(selectedFamily) ?: GeminiSparkleIcon()
+                icon.paintIcon(this, g2, 4, (height - icon.iconHeight) / 2)
+
+                val f = UIUtil.getLabelFont().deriveFont(11.5f)
+                g2.font = f
+                val fm = g2.fontMetrics
+                val baseY = (height + fm.ascent - fm.descent) / 2
+                var x = 21
+                g2.color = mainText
+                g2.drawString(selectedFamily, x, baseY)
+                x += fm.stringWidth(selectedFamily)
+                if (selectedEffortText.isNotEmpty()) {
+                    g2.color = subtleText
+                    g2.drawString(" $selectedEffortText", x, baseY)
+                    x += fm.stringWidth(" $selectedEffortText")
+                }
+                // Down chevron
+                g2.color = subtleText
+                g2.stroke = BasicStroke(1.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                val cx = x + 7
+                val cy = height / 2 - 1
+                g2.drawLine(cx - 3, cy, cx, cy + 3)
+                g2.drawLine(cx, cy + 3, cx + 3, cy)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    private inner class ShieldPillButton : JButton() {
+        private var hovered = false
+        init {
+            isOpaque = false
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isFocusPainted = false
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            addMouseListener(object : MouseAdapter() {
+                override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+                override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
+            })
+        }
+
+        override fun getPreferredSize(): Dimension {
+            val fm = getFontMetrics(UIUtil.getLabelFont().deriveFont(11.5f))
+            return Dimension(18 + fm.stringWidth(selectedPermission.shortLabel) + 18, 24)
+        }
+
+        override fun paintComponent(g: Graphics) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+                if (hovered) {
+                    g2.color = hoverRowBg
+                    g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), 10f, 10f))
+                }
+                ShieldIcon(subtleText, selectedPermission == PermissionPreset.TURBO)
+                    .paintIcon(this, g2, 4, (height - 13) / 2)
+                g2.font = UIUtil.getLabelFont().deriveFont(11.5f)
+                val fm = g2.fontMetrics
+                g2.color = subtleText
+                val label = selectedPermission.shortLabel
+                val baseY = (height + fm.ascent - fm.descent) / 2
+                g2.drawString(label, 20, baseY)
+                val cx = 20 + fm.stringWidth(label) + 7
+                val cy = height / 2 - 1
+                g2.stroke = BasicStroke(1.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                g2.drawLine(cx - 3, cy, cx, cy + 3)
+                g2.drawLine(cx, cy + 3, cx + 3, cy)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    private inner class QuotaRingButton : JButton() {
+        init {
+            preferredSize = Dimension(22, 22)
+            isOpaque = false
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isFocusPainted = false
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        }
+
+        override fun paintComponent(g: Graphics) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                val arc = Arc2D.Float(4f, 4f, 14f, 14f, 90f, -360f * (quotaPercent / 100f), Arc2D.OPEN)
+                g2.stroke = BasicStroke(1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                g2.color = JBColor(Color(0xD0D7DE), Color(0x363A42))
+                g2.drawOval(4, 4, 14, 14)
+                g2.color = subtleText
+                g2.draw(arc)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    private class GeminiSparkleIcon : Icon {
+        override fun getIconWidth(): Int = 14
+        override fun getIconHeight(): Int = 14
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                val path = Path2D.Float().apply {
+                    val cx = x + 7f
+                    val cy = y + 7f
+                    moveTo(cx, y + 0.5f)
+                    quadTo(cx + 1.1f, cy - 1.1f, x + 13.5f, cy)
+                    quadTo(cx + 1.1f, cy + 1.1f, cx, y + 13.5f)
+                    quadTo(cx - 1.1f, cy + 1.1f, x + 0.5f, cy)
+                    quadTo(cx - 1.1f, cy - 1.1f, cx, y + 0.5f)
+                    closePath()
+                }
+                g2.paint = GradientPaint(x.toFloat(), y.toFloat(), Color(0x34A853), x + 14f, y + 14f, Color(0x4285F4))
+                g2.fill(path)
+                g2.paint = GradientPaint(x + 14f, y.toFloat(), Color(0xFBBC05), x.toFloat(), y + 14f, Color(0xEA4335))
+                g2.composite = java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_ATOP, 0.35f)
+                g2.fill(path)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    private class ClaudeStarburstIcon : Icon {
+        override fun getIconWidth(): Int = 14
+        override fun getIconHeight(): Int = 14
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.color = Color(0xE07A5F)
+                g2.stroke = BasicStroke(1.35f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                val cx = x + 7.0
+                val cy = y + 7.0
+                for (i in 0 until 8) {
+                    val angle = i * Math.PI / 4.0
+                    val x2 = cx + Math.cos(angle) * 5.2
+                    val y2 = cy + Math.sin(angle) * 5.2
+                    g2.drawLine(cx.toInt(), cy.toInt(), x2.toInt(), y2.toInt())
+                }
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    private class ShieldIcon(private val color: Color, private val alert: Boolean) : Icon {
+        override fun getIconWidth(): Int = 13
+        override fun getIconHeight(): Int = 13
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.color = color
+                g2.stroke = BasicStroke(1.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                val path = Path2D.Float().apply {
+                    moveTo(x + 6.5f, y + 1f)
+                    lineTo(x + 11.5f, y + 3f)
+                    lineTo(x + 11f, y + 7.2f)
+                    quadTo(x + 9.5f, y + 10.6f, x + 6.5f, y + 12f)
+                    quadTo(x + 3.5f, y + 10.6f, x + 2f, y + 7.2f)
+                    lineTo(x + 1.5f, y + 3f)
+                    closePath()
+                }
+                g2.draw(path)
+                if (alert) {
+                    g2.drawLine(x + 6, y + 4, x + 6, y + 7)
+                    g2.fillOval(x + 6, y + 9, 1, 1)
+                }
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    private class ShieldIconLabel(color: Color, alert: Boolean) : JBLabel(ShieldIcon(color, alert))
+
+    private class GaugeIcon(private val color: Color) : Icon {
+        override fun getIconWidth(): Int = 14
+        override fun getIconHeight(): Int = 14
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.color = color
+                g2.stroke = BasicStroke(1.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                g2.draw(Arc2D.Float(x + 1.5f, y + 2f, 11f, 11f, 210f, -240f, Arc2D.OPEN))
+                g2.drawLine(x + 7, y + 8, x + 10, y + 5)
+            } finally {
+                g2.dispose()
+            }
+        }
     }
 
     private class GhostIconButton(text: String, tooltip: String) : JButton(text) {
@@ -662,39 +1057,6 @@ class AntigravityComposer(
                     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                     g2.color = JBColor(Color(0, 0, 0, 24), Color(255, 255, 255, 24))
                     g2.fill(Ellipse2D.Float(1f, 1f, width - 2f, height - 2f))
-                } finally {
-                    g2.dispose()
-                }
-            }
-            super.paintComponent(g)
-        }
-    }
-
-    private class GhostPillButton(text: String, tooltip: String) : JButton(text) {
-        private var hovered = false
-        init {
-            toolTipText = tooltip
-            isOpaque = false
-            isContentAreaFilled = false
-            isBorderPainted = false
-            isFocusPainted = false
-            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-            font = UIUtil.getLabelFont().deriveFont(11.5f)
-            foreground = JBColor(Color(0x424A53), Color(0xB1BAC4))
-            border = JBUI.Borders.empty(3, 6, 3, 6)
-            addMouseListener(object : MouseAdapter() {
-                override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
-                override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
-            })
-        }
-
-        override fun paintComponent(g: Graphics) {
-            if (hovered) {
-                val g2 = g.create() as Graphics2D
-                try {
-                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                    g2.color = JBColor(Color(0, 0, 0, 20), Color(255, 255, 255, 20))
-                    g2.fill(RoundRectangle2D.Float(0f, 0f, width.toFloat(), height.toFloat(), 10f, 10f))
                 } finally {
                     g2.dispose()
                 }
