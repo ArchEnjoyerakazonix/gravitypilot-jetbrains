@@ -52,7 +52,10 @@ import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JMenu
+import javax.swing.JMenuItem
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.ScrollPaneConstants
 import javax.swing.Scrollable
 import javax.swing.SwingUtilities
@@ -71,8 +74,12 @@ class GravityPilotMainPanel(
 
     // Chat toolbar
     private val statusLabel = JBLabel("Checking agy…")
-    private val modeCombo = ComboBox(arrayOf("Default", "Accept Edits", "Plan"))
-    private val effortCombo = ComboBox(arrayOf("Auto", "Low", "Medium", "High", "XHigh"))
+    private val modeCombo = ComboBox(arrayOf("Review", "Accept Edits", "Auto", "Plan", "Turbo")).apply {
+        toolTipText = "Execution / permission mode (Turbo passes --dangerously-skip-permissions)"
+    }
+    private val effortCombo = ComboBox(arrayOf("Auto", "None", "Low", "Medium", "High", "XHigh", "Max")).apply {
+        toolTipText = "Reasoning effort (--effort)"
+    }
     private val stopButton = JButton("Stop").apply { isEnabled = false }
     private val newChatButton = JButton("New Chat")
 
@@ -90,8 +97,8 @@ class GravityPilotMainPanel(
         isOpaque = false
     }
 
-    private val modeValues = arrayOf("", "accept-edits", "plan")
-    private val effortValues = arrayOf("", "low", "medium", "high", "xhigh")
+    private val modeValues = arrayOf("", "accept-edits", "auto", "plan", "__turbo__")
+    private val effortValues = arrayOf("", "none", "low", "medium", "high", "xhigh", "max")
 
     // Transcript (Scrollable with tracksViewportWidth=true prevents horizontal clipping in narrow sidebars)
     private val transcriptContainer = object : JPanel(), Scrollable {
@@ -144,17 +151,29 @@ class GravityPilotMainPanel(
         isVisible = false
     }
 
-    // Composer
+    // Composer (Antigravity-style card with + Add Context popup)
     private val promptInput = JBTextArea(3, 12).apply {
         lineWrap = true
         wrapStyleWord = true
         border = JBUI.Borders.empty(6, 8)
-        emptyText.text = "Ask GravityPilot… (Ctrl+Enter, Ctrl+V image)"
+        isOpaque = false
+        emptyText.text = "Ask anything… (Ctrl+Enter, Ctrl+V image)"
     }
-    private val attachButton = JButton("📎").apply {
-        toolTipText = "Attach images or files (also supports Drag & Drop and Ctrl+V image paste)"
+    private val addContextButton = JButton("+").apply {
+        font = font.deriveFont(Font.BOLD, 13f)
+        margin = JBUI.insets(1, 6)
+        toolTipText = "Add Context (Files, Folder, Clipboard, @ Mentions, Actions)"
     }
-    private val sendButton = JButton("Send")
+    private val sendButton = JButton("→").apply {
+        font = font.deriveFont(Font.BOLD, 13f)
+        margin = JBUI.insets(1, 8)
+        toolTipText = "Send (Ctrl+Enter)"
+        background = JBColor(Color(0x2F81F7), Color(0x2F81F7))
+        foreground = Color.WHITE
+        isOpaque = true
+        isContentAreaFilled = true
+        isBorderPainted = false
+    }
 
     // Web Hub tab
     private val hubStatusLabel = JBLabel("Hub stopped")
@@ -179,28 +198,17 @@ class GravityPilotMainPanel(
     private fun buildChatTab(): JComponent {
         val panel = JPanel(BorderLayout())
 
-        // Top toolbar (compact 2-column grid so nothing clips in narrow sidebars)
-        val topRow1 = JPanel(BorderLayout()).apply {
-            border = JBUI.Borders.empty(4, 8, 2, 8)
+        // Compact top header (Mode/Effort moved into Antigravity-style composer bar)
+        val topRow1 = JPanel(BorderLayout(4, 0)).apply {
+            border = JBUI.Borders.empty(4, 8, 4, 6)
             statusLabel.font = statusLabel.font.deriveFont(Font.BOLD, 11.5f)
             add(statusLabel, BorderLayout.CENTER)
-        }
-
-        val modeWrap = JPanel(BorderLayout(4, 0)).apply {
-            add(JBLabel("Mode:").apply { font = font.deriveFont(11f) }, BorderLayout.WEST)
-            add(modeCombo, BorderLayout.CENTER)
-        }
-        val effortWrap = JPanel(BorderLayout(4, 0)).apply {
-            add(JBLabel("Effort:").apply { font = font.deriveFont(11f) }, BorderLayout.WEST)
-            add(effortCombo, BorderLayout.CENTER)
-        }
-
-        val topRow2 = JPanel(GridLayout(2, 2, 4, 3)).apply {
-            border = JBUI.Borders.empty(2, 6, 6, 6)
-            add(modeWrap)
-            add(effortWrap)
-            add(newChatButton)
-            add(stopButton)
+            val topActions = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+                isOpaque = false
+                add(newChatButton)
+                add(stopButton)
+            }
+            add(topActions, BorderLayout.EAST)
         }
 
         newChatButton.addActionListener {
@@ -214,7 +222,6 @@ class GravityPilotMainPanel(
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border())
             add(topRow1)
-            add(topRow2)
             onboardingBanner.add(onboardingLabel, BorderLayout.NORTH)
             onboardingBanner.add(onboardingButtons, BorderLayout.CENTER)
             add(onboardingBanner)
@@ -247,8 +254,10 @@ class GravityPilotMainPanel(
         }
 
         val inputScroll = JBScrollPane(promptInput).apply {
-            border = BorderFactory.createLineBorder(JBColor.border())
-            preferredSize = Dimension(0, 78)
+            border = BorderFactory.createEmptyBorder()
+            isOpaque = false
+            viewport.isOpaque = false
+            preferredSize = Dimension(0, 68)
         }
 
         promptInput.addKeyListener(object : KeyAdapter() {
@@ -273,17 +282,34 @@ class GravityPilotMainPanel(
             invokeEdt { addAttachments(files.map { AttachmentItem(it) }) }
         }
 
-        attachButton.addActionListener { openAttachmentChooser() }
+        addContextButton.addActionListener { showAddContextMenu() }
         sendButton.addActionListener { sendFromComposer() }
 
-        val sendBar = JPanel(BorderLayout(6, 0)).apply {
-            border = JBUI.Borders.empty(4, 6, 6, 6)
+        val leftControls = JPanel(FlowLayout(FlowLayout.LEFT, 3, 0)).apply {
+            isOpaque = false
+            add(addContextButton)
+            add(effortCombo)
+        }
+        val rightControls = JPanel(FlowLayout(FlowLayout.RIGHT, 3, 0)).apply {
+            isOpaque = false
+            add(modeCombo)
+            add(sendButton)
+        }
+        val composerToolbar = JPanel(BorderLayout(2, 0)).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(2, 4, 4, 4)
+            add(leftControls, BorderLayout.WEST)
+            add(rightControls, BorderLayout.EAST)
+        }
+
+        val composerCard = JPanel(BorderLayout(0, 2)).apply {
+            background = JBColor(Color(0xFFFFFF), Color(0x2B2D30))
+            border = BorderFactory.createCompoundBorder(
+                JBUI.Borders.empty(4, 6, 6, 6),
+                BorderFactory.createLineBorder(JBColor.border(), 1, true)
+            )
             add(inputScroll, BorderLayout.CENTER)
-            val btnCol = JPanel(GridLayout(2, 1, 0, 3)).apply {
-                add(attachButton)
-                add(sendButton)
-            }
-            add(btnCol, BorderLayout.EAST)
+            add(composerToolbar, BorderLayout.SOUTH)
         }
 
         val bottomDock = JPanel().apply {
@@ -292,7 +318,7 @@ class GravityPilotMainPanel(
             add(checkpointBar)
             add(chipsPanel)
             add(attachmentsPanel)
-            add(sendBar)
+            add(composerCard)
         }
 
         panel.add(header, BorderLayout.NORTH)
@@ -402,18 +428,95 @@ class GravityPilotMainPanel(
 
     fun dispatchExternalPrompt(displayPrompt: String, fullPrompt: String) {
         tabs.selectedIndex = 0
-        val mode = modeValues.getOrElse(modeCombo.selectedIndex) { "" }
+        val rawMode = modeValues.getOrElse(modeCombo.selectedIndex) { "" }
+        val isTurbo = rawMode == "__turbo__"
+        val mode = if (isTurbo) "" else rawMode
         val effort = effortValues.getOrElse(effortCombo.selectedIndex) { "" }
-        sessionService.sendPrompt(displayPrompt, fullPrompt, mode = mode, effort = effort)
+        sessionService.sendPrompt(displayPrompt, fullPrompt, mode = mode, effort = effort, skipPermissions = isTurbo)
     }
 
-    private fun openAttachmentChooser() {
-        val descriptor = FileChooserDescriptor(true, false, false, false, false, true)
-            .withTitle("Attach Images or Files")
+    private fun showAddContextMenu() {
+        val menu = JPopupMenu("Add Context")
+
+        menu.add(JMenuItem("Files").apply {
+            addActionListener { openAttachmentChooser(folders = false) }
+        })
+        menu.add(JMenuItem("Folder").apply {
+            addActionListener { openAttachmentChooser(folders = true) }
+        })
+        menu.add(JMenuItem("Paste from Clipboard").apply {
+            addActionListener { pasteFromClipboardMenu() }
+        })
+
+        val mentionsMenu = JMenu("@ Mentions").apply {
+            add(JMenuItem("@file — Active selection / file").apply {
+                addActionListener { includeSelectionChip.isSelected = true; promptInput.requestFocusInWindow() }
+            })
+            add(JMenuItem("@problems — IDE diagnostics").apply {
+                addActionListener { includeProblemsChip.isSelected = true; promptInput.requestFocusInWindow() }
+            })
+            add(JMenuItem("@git — Current Git diff").apply {
+                addActionListener { includeGitChip.isSelected = true; promptInput.requestFocusInWindow() }
+            })
+        }
+        menu.add(mentionsMenu)
+
+        val actionsMenu = JMenu("Actions").apply {
+            add(JMenuItem("Explain active code").apply {
+                addActionListener { promptInput.text = "Explain the active code clearly and concisely."; sendFromComposer() }
+            })
+            add(JMenuItem("Fix IDE problems").apply {
+                addActionListener {
+                    includeProblemsChip.isSelected = true
+                    promptInput.text = "Fix the current IDE errors/warnings."
+                    sendFromComposer()
+                }
+            })
+            add(JMenuItem("Review Git diff").apply {
+                addActionListener {
+                    includeGitChip.isSelected = true
+                    promptInput.text = "Review my current Git diff for bugs and edge cases."
+                    sendFromComposer()
+                }
+            })
+            add(JMenuItem("Write unit tests").apply {
+                addActionListener { promptInput.text = "Write focused unit tests for the active code."; sendFromComposer() }
+            })
+        }
+        menu.add(actionsMenu)
+
+        val prefHeight = menu.preferredSize.height
+        menu.show(addContextButton, 0, -prefHeight - 2)
+    }
+
+    private fun pasteFromClipboardMenu() {
+        val attachments = AttachmentSupport.readClipboardAttachments()
+        if (attachments.isNotEmpty()) {
+            addAttachments(attachments)
+            return
+        }
+        val text = AttachmentSupport.readClipboardText()
+        if (!text.isNullOrBlank()) {
+            val current = promptInput.text
+            promptInput.text = if (current.isBlank()) text else "$current\n$text"
+            promptInput.requestFocusInWindow()
+        } else {
+            statusLabel.text = "Clipboard is empty"
+        }
+    }
+
+    private fun openAttachmentChooser(folders: Boolean = false) {
+        val descriptor = if (folders) {
+            FileChooserDescriptor(false, true, false, false, false, false)
+                .withTitle("Attach Folder")
+        } else {
+            FileChooserDescriptor(true, false, false, false, false, true)
+                .withTitle("Attach Images or Files")
+        }
         val selected = FileChooser.chooseFiles(descriptor, project, null)
         val items = selected
             .map { AttachmentItem(java.io.File(it.path)) }
-            .filter { it.file.isFile }
+            .filter { if (folders) it.file.isDirectory else it.file.isFile }
         if (items.isNotEmpty()) {
             addAttachments(items)
         }
@@ -438,7 +541,11 @@ class GravityPilotMainPanel(
             return
         }
         for (item in pendingAttachments.toList()) {
-            val icon = if (item.isImage) "🖼" else "📄"
+            val icon = when {
+                item.isFolder -> "📁"
+                item.isImage -> "🖼"
+                else -> "📄"
+            }
             val row = JPanel(BorderLayout(4, 0)).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(1, 0)
@@ -487,14 +594,16 @@ class GravityPilotMainPanel(
             smartNotebook = smartNotebookChip.isSelected
         )
 
-        val mode = modeValues.getOrElse(modeCombo.selectedIndex) { "" }
+        val rawMode = modeValues.getOrElse(modeCombo.selectedIndex) { "" }
+        val isTurbo = rawMode == "__turbo__"
+        val mode = if (isTurbo) "" else rawMode
         val effort = effortValues.getOrElse(effortCombo.selectedIndex) { "" }
 
         ApplicationManager.getApplication().executeOnPooledThread {
             val basePrompt = IdeContextCollector.buildPromptWithContext(project, effectivePrompt, opts)
             val fullPrompt = if (attachmentBlock.isBlank()) basePrompt else "$attachmentBlock\n\n$basePrompt"
             invokeEdt {
-                sessionService.sendPrompt(displayPrompt, fullPrompt, mode = mode, effort = effort)
+                sessionService.sendPrompt(displayPrompt, fullPrompt, mode = mode, effort = effort, skipPermissions = isTurbo)
             }
         }
     }

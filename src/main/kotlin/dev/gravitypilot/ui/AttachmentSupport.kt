@@ -20,11 +20,14 @@ data class AttachmentItem(
     val file: File,
     val displayName: String = file.name
 ) {
+    val isFolder: Boolean
+        get() = file.isDirectory
+
     val isImage: Boolean
-        get() = file.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
+        get() = !isFolder && file.extension.lowercase(Locale.ROOT) in IMAGE_EXTENSIONS
 
     val sizeLabel: String
-        get() = formatSize(if (file.isFile) file.length() else 0L)
+        get() = if (isFolder) "folder" else formatSize(if (file.isFile) file.length() else 0L)
 
     companion object {
         val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg")
@@ -118,13 +121,24 @@ object AttachmentSupport {
         })
     }
 
+    fun readClipboardText(): String? {
+        val clipboard = runCatching { Toolkit.getDefaultToolkit().systemClipboard }.getOrNull() ?: return null
+        val contents = runCatching { clipboard.getContents(null) }.getOrNull() ?: return null
+        if (!contents.isDataFlavorSupported(DataFlavor.stringFlavor)) return null
+        return runCatching { contents.getTransferData(DataFlavor.stringFlavor) as? String }.getOrNull()
+    }
+
     fun formatPromptBlock(attachments: List<AttachmentItem>): String {
         if (attachments.isEmpty()) return ""
         return buildString {
             appendLine("## Attached Files")
-            appendLine("The user attached the following local file(s). Inspect images/documents directly with your file-reading tool:")
+            appendLine("The user attached the following local file(s)/folder(s). Inspect them directly with your file-reading/search tools:")
             for (item in attachments) {
-                val kind = if (item.isImage) "image" else "file"
+                val kind = when {
+                    item.isFolder -> "folder"
+                    item.isImage -> "image"
+                    else -> "file"
+                }
                 appendLine("- [$kind] `${item.file.absolutePath}` (${item.sizeLabel})")
             }
         }.trim()
@@ -132,7 +146,14 @@ object AttachmentSupport {
 
     fun formatDisplaySummary(attachments: List<AttachmentItem>): String {
         if (attachments.isEmpty()) return ""
-        return attachments.joinToString(", ") { (if (it.isImage) "🖼 " else "📄 ") + it.displayName }
+        return attachments.joinToString(", ") {
+            val icon = when {
+                it.isFolder -> "📁 "
+                it.isImage -> "🖼 "
+                else -> "📄 "
+            }
+            icon + it.displayName
+        }
     }
 
     private fun toBufferedImage(image: Image): BufferedImage {

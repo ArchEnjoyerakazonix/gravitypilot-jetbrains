@@ -77,7 +77,8 @@ class AgyStreamSessionService(
         fullPromptWithContext: String,
         mode: String = GravityPilotSettings.getInstance().defaultMode,
         effort: String = GravityPilotSettings.getInstance().defaultEffort,
-        model: String = GravityPilotSettings.getInstance().defaultModel
+        model: String = GravityPilotSettings.getInstance().defaultModel,
+        skipPermissions: Boolean = false
     ) {
         if (!isBusy.compareAndSet(false, true)) {
             listeners.forEach { it.onError("Another request is still running. Click Stop first.") }
@@ -95,7 +96,8 @@ class AgyStreamSessionService(
                     mode = mode,
                     effort = effort,
                     model = model,
-                    conversationId = conversationId
+                    conversationId = conversationId,
+                    skipPermissions = skipPermissions
                 )
 
                 backend.sendPrompt(fullPromptWithContext, config, backendEvents)

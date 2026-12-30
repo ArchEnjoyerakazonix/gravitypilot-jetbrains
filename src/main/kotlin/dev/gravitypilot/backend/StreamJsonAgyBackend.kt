@@ -227,7 +227,8 @@ class StreamJsonAgyBackend(
                 it.mode == config.mode &&
                     it.effort == config.effort &&
                     it.model == config.model &&
-                    it.conversationId == config.conversationId
+                    it.conversationId == config.conversationId &&
+                    it.skipPermissions == config.skipPermissions
             } == true
 
             if (alive && configMatches && stdinWriter != null) {
@@ -254,6 +255,9 @@ class StreamJsonAgyBackend(
                 if (config.model.isNotBlank()) {
                     add("--model")
                     add(config.model)
+                }
+                if (config.skipPermissions) {
+                    add("--dangerously-skip-permissions")
                 }
                 if (!config.conversationId.isNullOrBlank()) {
                     add("--conversation")

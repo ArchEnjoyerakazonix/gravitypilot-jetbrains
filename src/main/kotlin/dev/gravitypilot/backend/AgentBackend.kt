@@ -7,7 +7,8 @@ data class AgentSessionConfig(
     val mode: String = "",
     val effort: String = "",
     val model: String = "",
-    val conversationId: String? = null
+    val conversationId: String? = null,
+    val skipPermissions: Boolean = false
 )
 
 interface AgentBackendEvents {
