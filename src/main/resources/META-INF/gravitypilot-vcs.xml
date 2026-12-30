@@ -1,0 +1,11 @@
+<idea-plugin>
+    <actions>
+        <action id="GravityPilot.GenerateCommitMessage"
+                class="dev.gravitypilot.vcs.GenerateCommitMessageAction"
+                text="Generate Commit Message with GravityPilot"
+                description="Generate a Conventional Commit message from current Git changes using Antigravity CLI"
+                icon="AllIcons.Actions.Lightning">
+            <add-to-group group-id="Vcs.MessageActionGroup" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

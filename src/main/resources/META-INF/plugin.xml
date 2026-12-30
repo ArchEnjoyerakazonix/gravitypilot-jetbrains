@@ -1,0 +1,110 @@
+<idea-plugin>
+    <id>dev.gravitypilot.antigravity</id>
+    <name>GravityPilot for Antigravity</name>
+    <version>0.1.0</version>
+    <vendor url="https://github.com/ArchEnjoyerakazonix/gravitypilot-jetbrains">GravityPilot Open Source</vendor>
+
+    <description><![CDATA[
+        <p><b>GravityPilot for Antigravity</b> is a native, universal JetBrains IDE companion for the
+        <b>Antigravity CLI (<code>agy</code>)</b> — built for PyCharm, IntelliJ IDEA, WebStorm, GoLand,
+        CLion, Rider, RustRover, and DataGrip.</p>
+
+        <h3>Key Features</h3>
+        <ul>
+            <li><b>No JetBrains AI Subscription Required:</b> Uses your locally installed <code>agy</code> CLI directly via persistent bidirectional <code>stream-json</code> sessions.</li>
+            <li><b>Embedded Web Hub (<code>--hub</code>):</b> Optional JCEF tab running Antigravity's visual Web UI right inside your IDE (with one-click external browser fallback).</li>
+            <li><b>Automatic Local History Checkpoints:</b> Every agent task creates a JetBrains Local History label and captures changed files with native Side-by-Side Diff, single-file revert, and one-click <i>Undo Whole Task</i>.</li>
+            <li><b>Zero Copy-Paste Context:</b> Toggleable chips for active selection/file, IDE diagnostics (PSI errors &amp; highlight tooltips), Git diff summary, and smart Jupyter (<code>.ipynb</code>) extraction that strips base64 image blobs and isolates active cells &amp; tracebacks.</li>
+            <li><b><code>Alt+Enter</code> Intentions &amp; Editor Actions:</b> Fix or explain code, refactor, or generate unit tests directly from any editor selection.</li>
+            <li><b>Console Crash Fixer:</b> One-click lightning button on every Run/Debug/Test console toolbar to send failing output directly to GravityPilot.</li>
+            <li><b>AI Git Commit Messages:</b> Optional VCS Commit toolbar action powered by <code>agy -p --output-format json</code>.</li>
+        </ul>
+
+        <h3>Privacy &amp; Data Handling</h3>
+        <p>GravityPilot runs no cloud backend and collects no telemetry. All prompts and optional IDE context
+        (selection, diagnostics, Git diff, or compact notebook extracts) are sent exclusively to your locally
+        installed <code>agy</code> CLI process on your machine.</p>
+
+        <p><i>Independent open-source community plugin; not affiliated with, sponsored, or endorsed by Google LLC.</i></p>
+    ]]></description>
+
+    <change-notes><![CDATA[
+        <h3>0.1.0</h3>
+        <ul>
+            <li>Initial public release with persistent <code>stream-json</code> Agent Chat and optional embedded <code>--hub</code> Web UI.</li>
+            <li>Automatic JetBrains Local History checkpoints, native Diff Viewer, per-file revert, and whole-task rollback.</li>
+            <li>Smart Jupyter (<code>.ipynb</code>) context extraction, IDE diagnostics &amp; Git diff chips.</li>
+            <li><code>Alt+Enter</code> intentions, editor popup/tools actions, Console crash fixer, and Git commit message generator.</li>
+        </ul>
+    ]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends optional="true" config-file="gravitypilot-vcs.xml">com.intellij.modules.vcs</depends>
+    <depends optional="true" config-file="gravitypilot-terminal.xml">org.jetbrains.plugins.terminal</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="dev.gravitypilot.settings.GravityPilotSettings"/>
+        <applicationConfigurable
+            parentId="tools"
+            instance="dev.gravitypilot.settings.GravityPilotConfigurable"
+            id="dev.gravitypilot.settings"
+            displayName="GravityPilot for Antigravity"/>
+
+        <toolWindow
+            id="GravityPilot"
+            anchor="right"
+            icon="/icons/gravitypilotToolWindow.svg"
+            factoryClass="dev.gravitypilot.ui.GravityPilotToolWindowFactory"/>
+
+        <notificationGroup
+            id="GravityPilot Notifications"
+            displayType="BALLOON"/>
+
+        <intentionAction>
+            <className>dev.gravitypilot.actions.FixWithAgyIntention</className>
+            <category>GravityPilot</category>
+        </intentionAction>
+
+        <intentionAction>
+            <className>dev.gravitypilot.actions.ExplainWithAgyIntention</className>
+            <category>GravityPilot</category>
+        </intentionAction>
+
+        <consoleActionsPostProcessor
+            implementation="dev.gravitypilot.actions.AgyConsoleActionsPostProcessor"/>
+    </extensions>
+
+    <actions>
+        <group id="GravityPilot.EditorActions"
+               text="GravityPilot"
+               description="GravityPilot for Antigravity actions"
+               popup="true"
+               icon="/icons/gravitypilotToolWindow.svg">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+
+            <action id="GravityPilot.SendSelection"
+                    class="dev.gravitypilot.actions.SendSelectionToAgyAction"
+                    text="Send Selection / File to GravityPilot"
+                    description="Send the current selection or active file context to GravityPilot">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl shift G"/>
+                <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift G"/>
+            </action>
+
+            <action id="GravityPilot.ExplainSelection"
+                    class="dev.gravitypilot.actions.ExplainSelectionAction"
+                    text="Explain Code with GravityPilot"
+                    description="Ask GravityPilot to explain the selected code or active file"/>
+
+            <action id="GravityPilot.RefactorSelection"
+                    class="dev.gravitypilot.actions.RefactorSelectionAction"
+                    text="Refactor / Optimize with GravityPilot"
+                    description="Ask GravityPilot to refactor or optimize the selected code"/>
+
+            <action id="GravityPilot.WriteTests"
+                    class="dev.gravitypilot.actions.WriteTestsAction"
+                    text="Generate Unit Tests with GravityPilot"
+                    description="Ask GravityPilot to generate unit tests for the selected code or file"/>
+        </group>
+    </actions>
+</idea-plugin>
