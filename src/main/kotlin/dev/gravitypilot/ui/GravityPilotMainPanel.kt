@@ -402,10 +402,13 @@ class GravityPilotMainPanel(
             border = JBUI.Borders.empty(6, 2, 6, 2)
         }
 
-        val header = JBLabel(headerTitle).apply {
-            font = UIUtil.getLabelFont().deriveFont(11f)
-            foreground = subtle
+        val header = JPanel(BorderLayout()).apply {
+            isOpaque = false
             border = JBUI.Borders.empty(4, 12, 4, 12)
+            add(JBLabel(headerTitle).apply {
+                font = UIUtil.getLabelFont().deriveFont(11f)
+                foreground = subtle
+            }, BorderLayout.WEST)
         }
         menu.add(header)
 

@@ -175,18 +175,24 @@ class ConversationStore(
             if (!transcript.isFile) return null
             return runCatching {
                 transcript.useLines(StandardCharsets.UTF_8) { lines ->
-                    for (line in lines.take(25)) {
-                        if (!line.contains("\"USER_REQUEST\"") && !line.contains("\"user\"")) continue
-                        val reqMatch = Regex("<USER_REQUEST>\\s*([^<]+)").find(line)
-                        if (reqMatch != null) {
-                            val text = reqMatch.groupValues[1].trim()
-                            if (text.isNotEmpty()) return@useLines makeTitle(text)
+                    for (line in lines.take(40)) {
+                        if (!line.contains("USER_INPUT") && !line.contains("\"USER_REQUEST\"") && !line.contains("\"user\"")) {
+                            continue
                         }
                         val obj = runCatching { MiniJson.parseObject(line) }.getOrNull() ?: continue
+                        val type = (obj["type"] as? String).orEmpty()
                         val role = (obj["role"] as? String).orEmpty()
-                        val content = (obj["content"] as? String).orEmpty()
-                        if (role.equals("user", ignoreCase = true) && content.isNotBlank()) {
-                            return@useLines makeTitle(content)
+                        if (!type.equals("USER_INPUT", ignoreCase = true) && !role.equals("user", ignoreCase = true)) {
+                            continue
+                        }
+                        val rawContent = (obj["content"] as? String).orEmpty()
+                        if (rawContent.isBlank()) continue
+                        val extracted = rawContent
+                            .substringAfter("<USER_REQUEST>", rawContent)
+                            .substringBefore("</USER_REQUEST>")
+                            .trim()
+                        if (extracted.isNotEmpty()) {
+                            return@useLines makeTitle(extracted)
                         }
                     }
                     null
