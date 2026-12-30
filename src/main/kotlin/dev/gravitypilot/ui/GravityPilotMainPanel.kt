@@ -18,6 +18,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import dev.gravitypilot.checkpoint.ChangedFileEntry
 import dev.gravitypilot.checkpoint.CheckpointService
+import dev.gravitypilot.checkpoint.LineDiff
 import dev.gravitypilot.context.ContextOptions
 import dev.gravitypilot.context.IdeContextCollector
 import dev.gravitypilot.platform.CompatServices
@@ -157,17 +158,55 @@ class GravityPilotMainPanel(
     private val activeToolLabels = LinkedHashMap<Int, JBLabel>()
     private var activeWorkingLabel: WorkingShimmerLabel? = null
 
-    // Changed Files checkpoint bar
-    private val checkpointBar = JPanel(BorderLayout(4, 4)).apply {
-        border = BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(1, 0, 0, 0, JBColor.border()),
-            JBUI.Borders.empty(6, 8)
-        )
+    // Changed Files checkpoint bar (Antigravity-style summary card)
+    private var lastTurnPrompt: String = ""
+    private var currentChangedFiles: List<ChangedFileEntry> = emptyList()
+    private var changedFilesExpanded: Boolean = false
+    private val changedFilesSummaryLabel = JBLabel("").apply {
+        font = UIUtil.getLabelFont().deriveFont(12f)
+        foreground = JBColor(Color(0x57606A), Color(0xA6AEB8))
+    }
+    private val changedFilesAddedLabel = JBLabel("").apply {
+        font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
+        foreground = JBColor(Color(0x1A7F37), Color(0x3FB950))
+    }
+    private val changedFilesRemovedLabel = JBLabel("").apply {
+        font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
+        foreground = JBColor(Color(0xCF222E), Color(0xF85149))
+    }
+    private val changedFilesChevronLabel = JBLabel("›").apply {
+        font = UIUtil.getLabelFont().deriveFont(13f)
+        foreground = JBColor(Color(0x656D76), Color(0x8B949E))
+    }
+    private val checkpointBar = object : JPanel(BorderLayout(0, 0)) {
+        override fun paintComponent(g: Graphics) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                val x = 8f
+                val y = 4f
+                val w = (width - 16).coerceAtLeast(1).toFloat()
+                val h = (height - 6).coerceAtLeast(1).toFloat()
+                val rr = java.awt.geom.RoundRectangle2D.Float(x, y, w, h, 14f, 14f)
+                g2.color = JBColor(Color(0xF6F8FA), Color(0x16181C))
+                g2.fill(rr)
+                g2.color = JBColor(Color(0xD0D7DE), Color(0x30333A))
+                g2.stroke = BasicStroke(1f)
+                g2.draw(rr)
+            } finally {
+                g2.dispose()
+            }
+        }
+    }.apply {
+        isOpaque = false
+        border = JBUI.Borders.empty(8, 18, 6, 16)
         isVisible = false
     }
     private val changedFilesList = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isOpaque = false
+        border = JBUI.Borders.empty(6, 0, 2, 0)
+        isVisible = false
     }
 
     private val composer = AntigravityComposer(
@@ -254,19 +293,72 @@ class GravityPilotMainPanel(
             add(onboardingBanner)
         }
 
-        val cpHeader = JPanel(BorderLayout()).apply {
+        val cpSummaryLeft = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
             isOpaque = false
-            val title = JBLabel("Changed Files (Local History)").apply {
-                font = font.deriveFont(Font.BOLD, 11.5f)
-            }
-            val undoAllBtn = JButton("Undo Task").apply {
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            add(changedFilesSummaryLabel)
+            add(changedFilesAddedLabel)
+            add(changedFilesRemovedLabel)
+            add(changedFilesChevronLabel)
+            addMouseListener(object : MouseAdapter() {
+                override fun mouseClicked(e: MouseEvent) {
+                    changedFilesExpanded = !changedFilesExpanded
+                    changedFilesList.isVisible = changedFilesExpanded
+                    changedFilesChevronLabel.text = if (changedFilesExpanded) "⌄" else "›"
+                    checkpointBar.revalidate()
+                    checkpointBar.repaint()
+                }
+            })
+        }
+        val reviewBtn = object : JButton("Review") {
+            private var hovered = false
+            init {
+                icon = ReviewDocIcon(JBColor(Color(0x1F2328), Color(0xD8DEE9)))
+                iconTextGap = 5
+                font = UIUtil.getLabelFont().deriveFont(12f)
+                foreground = JBColor(Color(0x1F2328), Color(0xE6EDF3))
+                isOpaque = false
+                isContentAreaFilled = false
+                isBorderPainted = false
+                isFocusPainted = false
+                cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                border = JBUI.Borders.empty(4, 10, 4, 10)
+                addMouseListener(object : MouseAdapter() {
+                    override fun mouseEntered(e: MouseEvent) { hovered = true; repaint() }
+                    override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
+                })
                 addActionListener {
-                    checkpointService.rollbackEntireCheckpoint()
-                    refreshChangedFilesBar(emptyList())
+                    if (currentChangedFiles.isNotEmpty()) {
+                        TurnReviewDialog(
+                            project = project,
+                            turnSummary = lastTurnPrompt,
+                            initialEntries = currentChangedFiles,
+                            checkpointService = checkpointService,
+                            onChanged = { refreshChangedFilesBar(checkpointService.lastChangedFiles) }
+                        ).show()
+                    }
                 }
             }
-            add(title, BorderLayout.WEST)
-            add(undoAllBtn, BorderLayout.EAST)
+            override fun paintComponent(g: Graphics) {
+                val g2 = g.create() as Graphics2D
+                try {
+                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                    val rr = java.awt.geom.RoundRectangle2D.Float(0.5f, 0.5f, width - 1f, height - 1f, 10f, 10f)
+                    g2.color = if (hovered) JBColor(Color(0xE4E8EC), Color(0x2B2E35)) else JBColor(Color(0xECEFF2), Color(0x1F2228))
+                    g2.fill(rr)
+                    g2.color = JBColor(Color(0xC8D0D8), Color(0x3A3E46))
+                    g2.stroke = BasicStroke(1f)
+                    g2.draw(rr)
+                } finally {
+                    g2.dispose()
+                }
+                super.paintComponent(g)
+            }
+        }
+        val cpHeader = JPanel(BorderLayout(8, 0)).apply {
+            isOpaque = false
+            add(cpSummaryLeft, BorderLayout.CENTER)
+            add(reviewBtn, BorderLayout.EAST)
         }
         checkpointBar.add(cpHeader, BorderLayout.NORTH)
         checkpointBar.add(changedFilesList, BorderLayout.CENTER)
@@ -838,18 +930,57 @@ class GravityPilotMainPanel(
     }
 
     private fun refreshChangedFilesBar(files: List<ChangedFileEntry>) {
+        currentChangedFiles = files
         changedFilesList.removeAll()
         if (files.isEmpty()) {
+            changedFilesExpanded = false
+            changedFilesList.isVisible = false
             checkpointBar.isVisible = false
             checkpointBar.revalidate()
             return
         }
-        for (entry in files) {
-            val row = JPanel(BorderLayout(4, 0)).apply {
+
+        var totalAdded = 0
+        var totalRemoved = 0
+        val statsList = files.map { entry ->
+            val st = LineDiff.computeStats(entry.beforeText, entry.afterText)
+            totalAdded += st.added
+            totalRemoved += st.removed
+            entry to st
+        }
+
+        val noun = if (files.size == 1) "file" else "files"
+        changedFilesSummaryLabel.text = "${files.size} $noun changed"
+        changedFilesAddedLabel.text = if (totalAdded > 0) "+$totalAdded" else ""
+        changedFilesAddedLabel.isVisible = totalAdded > 0
+        changedFilesRemovedLabel.text = if (totalRemoved > 0) "-$totalRemoved" else ""
+        changedFilesRemovedLabel.isVisible = totalRemoved > 0
+        changedFilesChevronLabel.text = if (changedFilesExpanded) "⌄" else "›"
+
+        for ((entry, st) in statsList) {
+            val row = JPanel(BorderLayout(6, 0)).apply {
                 isOpaque = false
                 border = JBUI.Borders.empty(2, 0)
-                val badge = if (entry.isNewlyCreated) "[new] " else "[mod] "
-                add(JBLabel("$badge${entry.relativePath}").apply { font = font.deriveFont(11.5f) }, BorderLayout.CENTER)
+                val badge = if (entry.isNewlyCreated) "[new] " else ""
+                val left = JPanel(FlowLayout(FlowLayout.LEFT, 5, 0)).apply {
+                    isOpaque = false
+                    add(JBLabel("$badge${entry.relativePath}").apply {
+                        font = UIUtil.getLabelFont().deriveFont(11.5f)
+                    })
+                    if (st.added > 0) {
+                        add(JBLabel("+${st.added}").apply {
+                            font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 11f)
+                            foreground = JBColor(Color(0x1A7F37), Color(0x3FB950))
+                        })
+                    }
+                    if (st.removed > 0) {
+                        add(JBLabel("-${st.removed}").apply {
+                            font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 11f)
+                            foreground = JBColor(Color(0xCF222E), Color(0xF85149))
+                        })
+                    }
+                }
+                add(left, BorderLayout.CENTER)
                 val btns = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
                     isOpaque = false
                     add(JButton("Diff").apply { addActionListener { checkpointService.openNativeDiff(entry) } })
@@ -864,9 +995,39 @@ class GravityPilotMainPanel(
             }
             changedFilesList.add(row)
         }
+        val undoRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 2)).apply {
+            isOpaque = false
+            add(JButton("Undo Task").apply {
+                addActionListener {
+                    checkpointService.rollbackEntireCheckpoint()
+                    refreshChangedFilesBar(emptyList())
+                }
+            })
+        }
+        changedFilesList.add(undoRow)
+        changedFilesList.isVisible = changedFilesExpanded
         checkpointBar.isVisible = true
         checkpointBar.revalidate()
         checkpointBar.repaint()
+    }
+
+    private class ReviewDocIcon(private val color: Color) : javax.swing.Icon {
+        override fun getIconWidth(): Int = 13
+        override fun getIconHeight(): Int = 13
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.color = color
+                g2.stroke = BasicStroke(1.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                g2.drawRoundRect(x + 2, y + 1, 9, 11, 2, 2)
+                g2.drawLine(x + 4, y + 5, x + 9, y + 5)
+                g2.drawLine(x + 6, y + 4, x + 6, y + 7)
+                g2.drawLine(x + 4, y + 9, x + 9, y + 9)
+            } finally {
+                g2.dispose()
+            }
+        }
     }
 
     private fun scrollToBottom() {
@@ -898,6 +1059,7 @@ class GravityPilotMainPanel(
     // --- AgySessionListener ---
 
     override fun onTurnStarted(prompt: String) {
+        lastTurnPrompt = prompt
         invokeEdt {
             if (currentConversation.messages.isEmpty()) {
                 currentConversation.title = ConversationStore.makeTitle(prompt)
