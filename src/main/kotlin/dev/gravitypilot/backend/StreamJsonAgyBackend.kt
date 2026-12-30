@@ -85,6 +85,61 @@ class StreamJsonAgyBackend(
         }
     }
 
+    override fun listModels(): List<AgyModelOption> {
+        val exe = GravityPilotSettings.getInstance().resolveAgyExecutable() ?: return emptyList()
+        return runCatching {
+            val cmd = CrossPlatformProcess.buildCommand(exe, listOf("models"))
+            val proc = CrossPlatformProcess.configureProcessBuilder(cmd)
+                .redirectErrorStream(false)
+                .start()
+            val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+            if (!proc.waitFor(12, TimeUnit.SECONDS)) {
+                CrossPlatformProcess.killTree(proc)
+                return emptyList()
+            }
+            out.lineSequence()
+                .map { it.trim() }
+                .filter { it.contains('\t') }
+                .mapNotNull { line ->
+                    val parts = line.split('\t', limit = 2)
+                    val id = parts[0].trim()
+                    val name = parts.getOrNull(1)?.trim().orEmpty()
+                    if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
+                    val family = name.substringBefore(" (").trim().ifEmpty { name }
+                    AgyModelOption(id = id, displayName = name, family = family)
+                }
+                .toList()
+        }.getOrDefault(emptyList())
+    }
+
+    override fun getUsage(): List<AgyUsageQuota> {
+        val exe = GravityPilotSettings.getInstance().resolveAgyExecutable() ?: return emptyList()
+        return runCatching {
+            val cmd = CrossPlatformProcess.buildCommand(exe, listOf("usage"))
+            val proc = CrossPlatformProcess.configureProcessBuilder(cmd)
+                .redirectErrorStream(false)
+                .start()
+            val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
+            if (!proc.waitFor(12, TimeUnit.SECONDS)) {
+                CrossPlatformProcess.killTree(proc)
+                return emptyList()
+            }
+            out.lineSequence()
+                .map { it.trim() }
+                .filter { it.contains('\t') }
+                .mapNotNull { line ->
+                    val parts = line.split('\t')
+                    if (parts.size < 3) return@mapNotNull null
+                    val group = parts[0].trim()
+                    val window = parts[1].trim()
+                    val pct = parts[2].trim().removeSuffix("%").toIntOrNull() ?: return@mapNotNull null
+                    val reset = parts.getOrNull(3)?.trim().orEmpty()
+                    AgyUsageQuota(group, window, pct, reset)
+                }
+                .toList()
+        }.getOrDefault(emptyList())
+    }
+
     override fun sendPrompt(
         prompt: String,
         config: AgentSessionConfig,

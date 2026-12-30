@@ -7,6 +7,8 @@ import com.intellij.openapi.project.Project
 import dev.gravitypilot.backend.AgentBackend
 import dev.gravitypilot.backend.AgentBackendEvents
 import dev.gravitypilot.backend.AgentSessionConfig
+import dev.gravitypilot.backend.AgyModelOption
+import dev.gravitypilot.backend.AgyUsageQuota
 import dev.gravitypilot.backend.StreamJsonAgyBackend
 import dev.gravitypilot.checkpoint.ChangedFileEntry
 import dev.gravitypilot.checkpoint.CheckpointService
@@ -71,6 +73,10 @@ class AgyStreamSessionService(
     fun getConversationId(): String? = conversationId
 
     fun checkCliHealth(): CliHealth = backend.checkHealth()
+
+    fun listModels(): List<AgyModelOption> = backend.listModels()
+
+    fun getUsage(): List<AgyUsageQuota> = backend.getUsage()
 
     fun sendPrompt(
         displayPrompt: String,

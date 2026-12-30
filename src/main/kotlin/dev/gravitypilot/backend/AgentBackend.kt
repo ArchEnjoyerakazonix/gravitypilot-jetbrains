@@ -3,6 +3,19 @@ package dev.gravitypilot.backend
 import dev.gravitypilot.protocol.AgyStreamEvent
 import dev.gravitypilot.service.CliHealth
 
+data class AgyModelOption(
+    val id: String,
+    val displayName: String,
+    val family: String
+)
+
+data class AgyUsageQuota(
+    val group: String,
+    val window: String,
+    val percentRemaining: Int,
+    val resetIso: String
+)
+
 data class AgentSessionConfig(
     val mode: String = "",
     val effort: String = "",
@@ -25,6 +38,10 @@ interface AgentBackendEvents {
  */
 interface AgentBackend {
     fun checkHealth(): CliHealth
+
+    fun listModels(): List<AgyModelOption> = emptyList()
+
+    fun getUsage(): List<AgyUsageQuota> = emptyList()
 
     fun sendPrompt(
         prompt: String,
