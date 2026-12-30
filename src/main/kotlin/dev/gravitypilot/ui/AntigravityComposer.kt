@@ -594,11 +594,7 @@ class AntigravityComposer(
                     }
                     grouped.entries.forEachIndexed { idx, (groupName, rows) ->
                         if (idx > 0) popup.add(Box.createVerticalStrut(4))
-                        popup.add(JBLabel(groupName).apply {
-                            font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
-                            foreground = mainText
-                            border = JBUI.Borders.empty(4, 14, 3, 14)
-                        })
+                        popup.add(leftAlignedHeader(groupName, bold = true))
                         for (q in rows) {
                             popup.add(buildUsageRow(q))
                         }
@@ -800,10 +796,15 @@ class AntigravityComposer(
         }
     }
 
-    private fun headerItem(text: String): JComponent = JBLabel(text).apply {
-        font = UIUtil.getLabelFont().deriveFont(11.5f)
-        foreground = subtleText
-        border = JBUI.Borders.empty(4, 12, 4, 12)
+    private fun headerItem(text: String): JComponent = leftAlignedHeader(text, bold = false)
+
+    private fun leftAlignedHeader(text: String, bold: Boolean): JComponent = JPanel(BorderLayout()).apply {
+        isOpaque = false
+        border = JBUI.Borders.empty(if (bold) 5 else 4, 14, if (bold) 3 else 4, 14)
+        add(JBLabel(text).apply {
+            font = UIUtil.getLabelFont().deriveFont(if (bold) Font.BOLD else Font.PLAIN, if (bold) 12f else 11.5f)
+            foreground = if (bold) mainText else subtleText
+        }, BorderLayout.WEST)
     }
 
     private fun menuRow(
