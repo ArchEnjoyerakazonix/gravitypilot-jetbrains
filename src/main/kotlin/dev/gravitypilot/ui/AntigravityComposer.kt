@@ -41,7 +41,6 @@ import javax.swing.JMenu
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
-import javax.swing.JProgressBar
 import javax.swing.SwingUtilities
 
 enum class PermissionPreset(
@@ -577,38 +576,121 @@ class AntigravityComposer(
 
     private fun showUsagePopup() {
         val loadingPopup = roundedPopup()
-        loadingPopup.add(headerItem("Usage Quota (loading…)"))
-        showAbove(loadingPopup, modelPill)
+        loadingPopup.add(headerItem("Usage (loading…)"))
+        showAboveRightAligned(loadingPopup, quotaRing)
 
         onLoadUsage { quotas ->
             SwingUtilities.invokeLater {
                 loadingPopup.isVisible = false
                 val popup = roundedPopup()
-                popup.add(headerItem("Usage Quota"))
+                popup.add(headerItem("Usage"))
                 if (quotas.isEmpty()) {
                     popup.add(headerItem("No quota data returned by agy usage"))
                 } else {
                     quotas.firstOrNull()?.let { setQuotaPercent(it.percentRemaining) }
+                    val grouped = LinkedHashMap<String, MutableList<AgyUsageQuota>>()
                     for (q in quotas) {
-                        val row = JPanel(BorderLayout(6, 3)).apply {
-                            isOpaque = false
-                            border = JBUI.Borders.empty(5, 12, 5, 12)
-                            add(JBLabel("${q.group} · ${q.window}").apply {
-                                font = UIUtil.getLabelFont().deriveFont(11f)
-                                foreground = mainText
-                            }, BorderLayout.NORTH)
-                            val bar = JProgressBar(0, 100).apply {
-                                value = q.percentRemaining.coerceIn(0, 100)
-                                isStringPainted = true
-                                string = "${q.percentRemaining}% left"
-                                preferredSize = Dimension(230, 16)
-                            }
-                            add(bar, BorderLayout.CENTER)
+                        grouped.getOrPut(q.group) { ArrayList() }.add(q)
+                    }
+                    grouped.entries.forEachIndexed { idx, (groupName, rows) ->
+                        if (idx > 0) popup.add(Box.createVerticalStrut(4))
+                        popup.add(JBLabel(groupName).apply {
+                            font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
+                            foreground = mainText
+                            border = JBUI.Borders.empty(4, 14, 3, 14)
+                        })
+                        for (q in rows) {
+                            popup.add(buildUsageRow(q))
                         }
-                        popup.add(row)
                     }
                 }
-                showAbove(popup, modelPill)
+                showAboveRightAligned(popup, quotaRing)
+            }
+        }
+    }
+
+    private fun buildUsageRow(q: AgyUsageQuota): JComponent {
+        val shortWindow = when {
+            q.window.contains("Weekly", ignoreCase = true) -> "Weekly limit"
+            q.window.contains("Five Hour", ignoreCase = true) || q.window.contains("5h", ignoreCase = true) -> "5h limit"
+            else -> q.window.replace("Remaining", "").trim()
+        }
+        val resetText = formatResetCountdown(q.resetIso)
+        return JPanel(BorderLayout(12, 0)).apply {
+            isOpaque = false
+            border = JBUI.Borders.empty(4, 14, 5, 14)
+            preferredSize = Dimension(248, if (resetText != null) 38 else 24)
+
+            val left = JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                isOpaque = false
+                add(JBLabel(shortWindow).apply {
+                    font = UIUtil.getLabelFont().deriveFont(11.5f)
+                    foreground = subtleText
+                })
+                if (resetText != null) {
+                    add(JBLabel(resetText).apply {
+                        font = UIUtil.getLabelFont().deriveFont(11f)
+                        foreground = JBColor(Color(0x8B949E), Color(0x6E7681))
+                    })
+                }
+            }
+            add(left, BorderLayout.CENTER)
+
+            val right = JPanel(FlowLayout(FlowLayout.RIGHT, 7, 0)).apply {
+                isOpaque = false
+                add(JBLabel("${q.percentRemaining}% left").apply {
+                    font = UIUtil.getLabelFont().deriveFont(11.5f)
+                    foreground = subtleText
+                })
+                add(JBLabel(GreenQuotaRingIcon(q.percentRemaining)))
+            }
+            add(right, BorderLayout.EAST)
+        }
+    }
+
+    private fun formatResetCountdown(resetIso: String): String? {
+        if (resetIso.isBlank()) return null
+        return runCatching {
+            val target = java.time.Instant.parse(resetIso)
+            val now = java.time.Instant.now()
+            val secs = java.time.Duration.between(now, target).seconds
+            if (secs <= 0L) return null
+            val days = secs / 86400L
+            val hours = (secs % 86400L) / 3600L
+            val mins = (secs % 3600L) / 60L
+            when {
+                days > 0L -> "Resets in ${days}d ${hours}h"
+                hours > 0L -> "Resets in ${hours}h ${mins}m"
+                else -> "Resets in ${mins.coerceAtLeast(1L)}m"
+            }
+        }.getOrNull()
+    }
+
+    private fun showAboveRightAligned(menu: JPopupMenu, anchor: Component) {
+        val pref = menu.preferredSize
+        menu.show(anchor, anchor.width - pref.width, -pref.height - 6)
+    }
+
+    private class GreenQuotaRingIcon(private val percent: Int) : Icon {
+        override fun getIconWidth(): Int = 16
+        override fun getIconHeight(): Int = 16
+        override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                val pct = percent.coerceIn(0, 100)
+                g2.stroke = BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                g2.color = JBColor(Color(0xD0D7DE), Color(0x32363E))
+                g2.drawOval(x + 1, y + 1, 13, 13)
+                g2.color = when {
+                    pct <= 15 -> Color(0xE5534B)
+                    pct <= 35 -> Color(0xD29922)
+                    else -> Color(0x56C271)
+                }
+                g2.draw(Arc2D.Float(x + 1f, y + 1f, 13f, 13f, 90f, -360f * (pct / 100f), Arc2D.OPEN))
+            } finally {
+                g2.dispose()
             }
         }
     }

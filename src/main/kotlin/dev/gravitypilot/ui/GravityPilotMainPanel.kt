@@ -74,30 +74,35 @@ class GravityPilotMainPanel(
 
     private var currentConversation: SavedConversation = SavedConversation()
 
-    // Single sleek top header (no bulky Agent Chat / Web Hub tab strip)
-    private val chatsButton = JButton("☰ Chats ⌄").apply {
+    // Single sleek top header with side-by-side Chats Here / All Chats + bigger + New Chat
+    private val chatsHereButton = JButton("Chats Here ⌄").apply {
         font = UIUtil.getLabelFont().deriveFont(11.5f)
-        margin = JBUI.insets(2, 6)
-        toolTipText = "Switch between saved conversations"
+        margin = JBUI.insets(3, 7)
+        toolTipText = "Conversations opened in this GravityPilot panel"
+    }
+    private val allChatsButton = JButton("All Chats ⌄").apply {
+        font = UIUtil.getLabelFont().deriveFont(11.5f)
+        margin = JBUI.insets(3, 7)
+        toolTipText = "All local agy CLI conversations"
     }
     private val statusLabel = JBLabel("").apply {
         font = UIUtil.getLabelFont().deriveFont(10.5f)
         foreground = UIUtil.getContextHelpForeground()
     }
-    private val newChatButton = JButton("+ New").apply {
-        font = UIUtil.getLabelFont().deriveFont(11f)
-        margin = JBUI.insets(2, 6)
+    private val newChatButton = JButton("+  New Chat").apply {
+        font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12.5f)
+        margin = JBUI.insets(4, 10)
         toolTipText = "Start a new chat (keeps current chat in history)"
     }
     private val stopButton = JButton("Stop").apply {
-        font = UIUtil.getLabelFont().deriveFont(11f)
-        margin = JBUI.insets(2, 6)
+        font = UIUtil.getLabelFont().deriveFont(11.5f)
+        margin = JBUI.insets(3, 8)
         isEnabled = false
         isVisible = false
     }
     private val webButton = JButton("↗").apply {
-        font = UIUtil.getLabelFont().deriveFont(11f)
-        margin = JBUI.insets(2, 5)
+        font = UIUtil.getLabelFont().deriveFont(12f)
+        margin = JBUI.insets(3, 6)
         toolTipText = "Open Antigravity Web UI (--hub) in external browser"
     }
 
@@ -216,24 +221,26 @@ class GravityPilotMainPanel(
     private fun buildMainView(): JComponent {
         val panel = JPanel(BorderLayout())
 
-        val leftHeader = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+        val leftHeader = JPanel(FlowLayout(FlowLayout.LEFT, 3, 0)).apply {
             isOpaque = false
-            add(chatsButton)
+            add(chatsHereButton)
+            add(allChatsButton)
             add(statusLabel)
         }
-        val rightHeader = JPanel(FlowLayout(FlowLayout.RIGHT, 3, 0)).apply {
+        val rightHeader = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
             isOpaque = false
             add(stopButton)
             add(newChatButton)
             add(webButton)
         }
         val topRow = JPanel(BorderLayout(4, 0)).apply {
-            border = JBUI.Borders.empty(4, 6, 4, 6)
+            border = JBUI.Borders.empty(5, 6, 5, 6)
             add(leftHeader, BorderLayout.WEST)
             add(rightHeader, BorderLayout.EAST)
         }
 
-        chatsButton.addActionListener { showConversationsMenu() }
+        chatsHereButton.addActionListener { showChatsHereMenu() }
+        allChatsButton.addActionListener { showAllChatsMenu() }
         newChatButton.addActionListener { startNewConversation() }
         stopButton.addActionListener { sessionService.cancelCurrentTurn() }
         webButton.addActionListener { openWebHubInBrowser() }
@@ -334,10 +341,41 @@ class GravityPilotMainPanel(
 
     private fun updateChatsButtonLabel() {
         val count = conversationStore.list().size
-        chatsButton.text = if (count > 0) "☰ Chats ($count) ⌄" else "☰ Chats ⌄"
+        chatsHereButton.text = if (count > 0) "Chats Here ($count) ⌄" else "Chats Here ⌄"
     }
 
-    private fun showConversationsMenu() {
+    private fun showChatsHereMenu() {
+        showConversationsPopup(
+            anchor = chatsHereButton,
+            headerTitle = "Chats Here (GravityPilot)",
+            items = conversationStore.list(),
+            allowDelete = true,
+            emptyText = "No conversations opened here yet"
+        )
+    }
+
+    private fun showAllChatsMenu() {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val all = ConversationStore.listAllAgyConversations(30)
+            invokeEdt {
+                showConversationsPopup(
+                    anchor = allChatsButton,
+                    headerTitle = "All Chats (agy CLI)",
+                    items = all,
+                    allowDelete = false,
+                    emptyText = "No local agy conversations found"
+                )
+            }
+        }
+    }
+
+    private fun showConversationsPopup(
+        anchor: Component,
+        headerTitle: String,
+        items: List<SavedConversation>,
+        allowDelete: Boolean,
+        emptyText: String
+    ) {
         val popupBg = JBColor(Color(0xFFFFFF), Color(0x1C1E22))
         val borderCol = JBColor(Color(0xD0D7DE), Color(0x30333A))
         val hoverBg = JBColor(Color(0xEAECEF), Color(0x2B2E35))
@@ -364,29 +402,29 @@ class GravityPilotMainPanel(
             border = JBUI.Borders.empty(6, 2, 6, 2)
         }
 
-        val header = JBLabel("Conversations").apply {
+        val header = JBLabel(headerTitle).apply {
             font = UIUtil.getLabelFont().deriveFont(11f)
             foreground = subtle
             border = JBUI.Borders.empty(4, 12, 4, 12)
         }
         menu.add(header)
 
-        val saved = conversationStore.list()
-        if (saved.isEmpty()) {
-            menu.add(JBLabel("No saved conversations yet").apply {
+        if (items.isEmpty()) {
+            menu.add(JBLabel(emptyText).apply {
                 font = UIUtil.getLabelFont().deriveFont(11.5f)
                 foreground = subtle
                 border = JBUI.Borders.empty(6, 12, 6, 12)
             })
         } else {
-            for (conv in saved.take(20)) {
-                val isActive = conv.localId == currentConversation.localId
+            for (conv in items.take(20)) {
+                val isActive = conv.localId == currentConversation.localId ||
+                    (conv.agyConversationId != null && conv.agyConversationId == currentConversation.agyConversationId)
                 val row = object : JPanel(BorderLayout(8, 0)) {
                     private var hovered = false
                     init {
                         isOpaque = false
                         border = JBUI.Borders.empty(5, 10, 5, 8)
-                        preferredSize = Dimension(250, 28)
+                        preferredSize = Dimension(265, 28)
                         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
 
                         val prefix = if (isActive) "✓ " else ""
@@ -401,24 +439,26 @@ class GravityPilotMainPanel(
                                 font = UIUtil.getLabelFont().deriveFont(10.5f)
                                 foreground = subtle
                             })
-                            val del = JBLabel("×").apply {
-                                font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
-                                foreground = subtle
-                                toolTipText = "Delete conversation"
-                                addMouseListener(object : MouseAdapter() {
-                                    override fun mouseClicked(e: MouseEvent) {
-                                        e.consume()
-                                        conversationStore.delete(conv.localId)
-                                        menu.isVisible = false
-                                        if (conv.localId == currentConversation.localId) {
-                                            startNewConversation()
-                                        } else {
-                                            updateChatsButtonLabel()
+                            if (allowDelete) {
+                                val del = JBLabel("×").apply {
+                                    font = UIUtil.getLabelFont().deriveFont(Font.BOLD, 12f)
+                                    foreground = subtle
+                                    toolTipText = "Delete conversation"
+                                    addMouseListener(object : MouseAdapter() {
+                                        override fun mouseClicked(e: MouseEvent) {
+                                            e.consume()
+                                            conversationStore.delete(conv.localId)
+                                            menu.isVisible = false
+                                            if (conv.localId == currentConversation.localId) {
+                                                startNewConversation()
+                                            } else {
+                                                updateChatsButtonLabel()
+                                            }
                                         }
-                                    }
-                                })
+                                    })
+                                }
+                                add(del)
                             }
-                            add(del)
                         }
                         add(right, BorderLayout.EAST)
 
@@ -427,7 +467,19 @@ class GravityPilotMainPanel(
                             override fun mouseExited(e: MouseEvent) { hovered = false; repaint() }
                             override fun mouseClicked(e: MouseEvent) {
                                 menu.isVisible = false
-                                loadConversation(conv)
+                                if (allowDelete) {
+                                    loadConversation(conv)
+                                } else {
+                                    // Resume external agy CLI conversation inside this panel & track it in Chats Here
+                                    val existing = conversationStore.list().firstOrNull {
+                                        it.agyConversationId == conv.agyConversationId
+                                    }
+                                    val target = existing ?: SavedConversation(
+                                        title = conv.title,
+                                        agyConversationId = conv.agyConversationId
+                                    ).also { conversationStore.upsert(it) }
+                                    loadConversation(target)
+                                }
                             }
                         })
                     }
@@ -450,7 +502,7 @@ class GravityPilotMainPanel(
             }
         }
 
-        menu.show(chatsButton, 0, chatsButton.height + 4)
+        menu.show(anchor, 0, anchor.height + 4)
     }
 
     private fun openWebHubInBrowser() {

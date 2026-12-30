@@ -140,5 +140,58 @@ class ConversationStore(
             val single = prompt.replace(Regex("\\s+"), " ").trim()
             return if (single.length <= 36) single.ifEmpty { "New Chat" } else single.take(35) + "…"
         }
+
+        /**
+         * Reads local `agy` CLI conversations (read-only) from `~/.gemini/antigravity/conversations/` (.db files)
+         * and resolves friendly titles from `brain/<id>/.system_generated/logs/transcript.jsonl` when present.
+         */
+        fun listAllAgyConversations(maxCount: Int = 30): List<SavedConversation> {
+            val home = System.getProperty("user.home").orEmpty()
+            if (home.isBlank()) return emptyList()
+            val convDir = File(home, ".gemini/antigravity/conversations")
+            if (!convDir.isDirectory) return emptyList()
+            val brainDir = File(home, ".gemini/antigravity/brain")
+
+            return runCatching {
+                convDir.listFiles { f -> f.isFile && f.name.endsWith(".db") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.take(maxCount)
+                    ?.map { dbFile ->
+                        val cid = dbFile.name.removeSuffix(".db")
+                        val title = extractFirstPromptTitle(brainDir, cid) ?: "Chat ${cid.take(8)}"
+                        SavedConversation(
+                            localId = "agy:$cid",
+                            title = title,
+                            agyConversationId = cid,
+                            updatedAtMs = dbFile.lastModified()
+                        )
+                    }
+                    .orEmpty()
+            }.getOrDefault(emptyList())
+        }
+
+        private fun extractFirstPromptTitle(brainDir: File, convId: String): String? {
+            val transcript = File(brainDir, "$convId/.system_generated/logs/transcript.jsonl")
+            if (!transcript.isFile) return null
+            return runCatching {
+                transcript.useLines(StandardCharsets.UTF_8) { lines ->
+                    for (line in lines.take(25)) {
+                        if (!line.contains("\"USER_REQUEST\"") && !line.contains("\"user\"")) continue
+                        val reqMatch = Regex("<USER_REQUEST>\\s*([^<]+)").find(line)
+                        if (reqMatch != null) {
+                            val text = reqMatch.groupValues[1].trim()
+                            if (text.isNotEmpty()) return@useLines makeTitle(text)
+                        }
+                        val obj = runCatching { MiniJson.parseObject(line) }.getOrNull() ?: continue
+                        val role = (obj["role"] as? String).orEmpty()
+                        val content = (obj["content"] as? String).orEmpty()
+                        if (role.equals("user", ignoreCase = true) && content.isNotBlank()) {
+                            return@useLines makeTitle(content)
+                        }
+                    }
+                    null
+                }
+            }.getOrNull()
+        }
     }
 }
